@@ -22,6 +22,7 @@ import {
   isAssemblyScopedAdmin,
   lockedAssemblyNo,
 } from '../../helpers/adminAssemblyScope';
+import TablePagination from './TablePagination';
 
 type SurveyAdminRow = {
   id: number;
@@ -76,6 +77,10 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
   const [password, setPassword] = useState('');
   const [formAssembly, setFormAssembly] = useState('');
   const [actionId, setActionId] = useState<number | null>(null);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [pageSize] = useState(25);
+  const [statsRows, setStatsRows] = useState<SurveyAdminRow[]>([]);
 
   const loadAdmins = useCallback(async () => {
     setLoading(true);
@@ -86,19 +91,56 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
         setError('Not signed in');
         return;
       }
-      const res = await axios.get(`${API_URL}/api/survey-admins`, {
+      const params = new URLSearchParams({
+        limit: String(pageSize),
+        offset: String(offset),
+        sort: sortMode,
+      });
+      if (query.trim()) params.set('q', query.trim());
+      if (contextAssembly) params.set('context_assembly', contextAssembly);
+      const res = await axios.get(`${API_URL}/api/survey-admins?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      setAdmins(Array.isArray(res.data) ? res.data : []);
+      const data = res.data as { items: SurveyAdminRow[]; total: number };
+      setAdmins(Array.isArray(data.items) ? data.items : []);
+      setTotal(typeof data.total === 'number' ? data.total : 0);
     } catch {
       setError('Could not load admins');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [contextAssembly, offset, pageSize, query, sortMode]);
+
+  const loadStats = useCallback(async () => {
+    const token = await SecureStore.getItemAsync('token');
+    if (!token) return;
+    try {
+      const params = new URLSearchParams({ all: '1', sort: sortMode });
+      if (query.trim()) params.set('q', query.trim());
+      if (contextAssembly) params.set('context_assembly', contextAssembly);
+      const res = await axios.get(`${API_URL}/api/survey-admins?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = res.data as { items: SurveyAdminRow[] };
+      setStatsRows(Array.isArray(data.items) ? data.items : []);
+    } catch {
+      setStatsRows([]);
+    }
+  }, [contextAssembly, query, sortMode]);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [query, contextAssembly, sortMode]);
 
   useEffect(() => {
     void loadAdmins();
+  }, [loadAdmins]);
+
+  useEffect(() => {
+    void loadStats();
+  }, [loadStats]);
+
+  useEffect(() => {
     axios
       .get(`${API_URL}/api/assemblies`)
       .then((res) => {
@@ -117,42 +159,13 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
     if (modalOpen) setFormAssembly(contextAssembly);
   }, [modalOpen, contextAssembly]);
 
-  const scoped = useMemo(() => {
-    if (!contextAssembly) return admins;
-    const asmNo = Number(contextAssembly);
-    return admins.filter(
-      (row) => row.assembly_no == null || row.assembly_no === asmNo || row.is_protected
-    );
-  }, [admins, contextAssembly]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let rows = scoped;
-    if (q) {
-      rows = rows.filter(
-        (a) =>
-          a.display_name.toLowerCase().includes(q) ||
-          a.username.toLowerCase().includes(q) ||
-          a.mobile.includes(q)
-      );
-    }
-    return [...rows].sort((a, b) => {
-      if (sortMode === 'name-asc') return a.display_name.localeCompare(b.display_name);
-      if (sortMode === 'name-desc') return b.display_name.localeCompare(a.display_name);
-      if (sortMode === 'oldest') {
-        return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-      }
-      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-    });
-  }, [scoped, query, sortMode]);
-
   const stats = useMemo(
     () => ({
-      total: scoped.length,
-      active: scoped.filter((a) => !a.disabled).length,
-      blocked: scoped.filter((a) => a.disabled).length,
+      total: statsRows.length,
+      active: statsRows.filter((a) => !a.disabled).length,
+      blocked: statsRows.filter((a) => a.disabled).length,
     }),
-    [scoped]
+    [statsRows]
   );
 
   const createAdmin = async () => {
@@ -177,6 +190,7 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
       setPassword('');
       setModalOpen(false);
       await loadAdmins();
+      await loadStats();
     } catch (e: unknown) {
       const message = axios.isAxiosError(e)
         ? String(e.response?.data?.detail || 'Could not create admin')
@@ -199,6 +213,7 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
         { headers: { Authorization: `Bearer ${token}` } }
       );
       await loadAdmins();
+      await loadStats();
     } catch {
       Alert.alert('Admin', 'Could not update status');
     } finally {
@@ -206,7 +221,7 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
     }
   };
 
-  if (loading) {
+  if (loading && admins.length === 0) {
     return (
       <View style={styles.contentLoader}>
         <ActivityIndicator size="large" color={premium.login.emeraldDark} />
@@ -272,7 +287,14 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
 
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-      {filtered.map((row) => (
+      {loading && admins.length === 0 ? (
+        <View style={styles.loadingInline}>
+          <ActivityIndicator color={premium.login.emeraldDark} />
+          <Text style={styles.loadingInlineText}>Loading admins…</Text>
+        </View>
+      ) : null}
+
+      {admins.map((row) => (
         <View key={`${row.id}-${row.username}`} style={styles.card}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>{initials(row.display_name)}</Text>
@@ -302,6 +324,8 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
           ) : null}
         </View>
       ))}
+
+      <TablePagination total={total} offset={offset} pageSize={pageSize} onPageChange={setOffset} />
 
       <Modal visible={modalOpen} animationType="slide" transparent onRequestClose={() => setModalOpen(false)}>
         <View style={styles.modalBackdrop}>
@@ -388,6 +412,14 @@ const styles = StyleSheet.create({
   },
   loadingText: { color: premium.textMuted, fontSize: 14 },
   errorText: { color: '#DC2626', fontSize: 13, fontWeight: '600' },
+  loadingInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    justifyContent: 'center',
+  },
+  loadingInlineText: { color: premium.textMuted, fontSize: 13 },
   head: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   headText: { flex: 1 },
   title: { fontSize: 16, fontWeight: '800', color: premium.text },

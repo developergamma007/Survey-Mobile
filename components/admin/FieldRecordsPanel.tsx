@@ -33,11 +33,11 @@ import { exportRecordsCsv } from '../../helpers/surveyAudioExport';
 import {
   FIELD_RECORDS_UNASSIGNED_ASSEMBLY,
   FIELD_RECORDS_UNASSIGNED_WARD,
-  countUnassignedAssembly,
-  countUnassignedWard,
-  filterFieldRecordsByWard,
   isFieldRecordsRealWard,
 } from '../../helpers/fieldRecordsFilter';
+import { fetchAllSurveyResponses, fetchSurveyResponsesPage } from '../../helpers/responsesApi';
+import TablePagination from './TablePagination';
+import * as SecureStore from 'expo-secure-store';
 
 type Ward = { id: number; ward_name_en: string };
 type WardQuestion = { id: number; text: string; options: string };
@@ -55,13 +55,12 @@ function FieldRow({ label, value }: { label: string; value: string }) {
 }
 
 type Props = {
-  responses: SurveyResponseRow[];
-  loading: boolean;
-  onRefresh: () => void;
   adminProfile?: import('../../helpers/surveyorSession').SurveyorProfile | null;
 };
 
-export default function FieldRecordsPanel({ responses, loading, onRefresh, adminProfile }: Props) {
+const DEFAULT_PAGE_SIZE = 50;
+
+export default function FieldRecordsPanel({ adminProfile }: Props) {
   const showAudio = canViewFieldRecordAudio(adminProfile);
   const [wards, setWards] = useState<Ward[]>([]);
   const [selectedWard, setSelectedWard] = useState<string>(ALL_WARDS);
@@ -69,6 +68,14 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh, admin
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [responses, setResponses] = useState<SurveyResponseRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [scopedTotal, setScopedTotal] = useState(0);
+  const [unassignedAssemblyCount, setUnassignedAssemblyCount] = useState(0);
+  const [unassignedWardCount, setUnassignedWardCount] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
 
   useEffect(() => {
     axios
@@ -79,8 +86,39 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh, admin
       .catch(() => setWards([]));
   }, []);
 
-  const unassignedAssemblyCount = useMemo(() => countUnassignedAssembly(responses), [responses]);
-  const unassignedWardCount = useMemo(() => countUnassignedWard(responses), [responses]);
+  const loadPage = useCallback(async () => {
+    setLoading(true);
+    setFetchError(null);
+    try {
+      const token = await SecureStore.getItemAsync('token');
+      if (!token) {
+        setFetchError('Not signed in');
+        return;
+      }
+      const page = await fetchSurveyResponsesPage(token, {
+        selectedWard,
+        limit: DEFAULT_PAGE_SIZE,
+        offset,
+      });
+      setResponses(page.items);
+      setTotal(page.total);
+      setScopedTotal(page.scoped_total);
+      setUnassignedAssemblyCount(page.unassigned_assembly_count);
+      setUnassignedWardCount(page.unassigned_ward_count);
+    } catch {
+      setFetchError('Could not load field records');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedWard, offset]);
+
+  useEffect(() => {
+    void loadPage();
+  }, [loadPage]);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [selectedWard]);
 
   useEffect(() => {
     if (!isFieldRecordsRealWard(selectedWard)) {
@@ -121,18 +159,16 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh, admin
     [baseColumns, dynamicColumns],
   );
 
-  const filteredRows = useMemo(
-    () => filterFieldRecordsByWard(responses, selectedWard),
-    [responses, selectedWard],
-  );
-
   const handleExport = async () => {
-    if (filteredRows.length === 0) {
+    if (total === 0) {
       Alert.alert('No data', 'No records to export for this filter.');
       return;
     }
     setExporting(true);
     try {
+      const token = await SecureStore.getItemAsync('token');
+      if (!token) return;
+      const allRows = await fetchAllSurveyResponses(token, selectedWard);
       const slug =
         selectedWard === FIELD_RECORDS_UNASSIGNED_ASSEMBLY
           ? 'unassigned-assembly'
@@ -141,7 +177,7 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh, admin
             : selectedWard
               ? selectedWard.replace(/[^a-z0-9]+/gi, '-').toLowerCase()
               : 'all';
-      await exportRecordsCsv(filteredRows, visibleColumns, `field-records-${slug}.csv`);
+      await exportRecordsCsv(allRows, visibleColumns, `field-records-${slug}.csv`);
     } catch {
       Alert.alert('Export failed', 'Could not export CSV.');
     } finally {
@@ -267,50 +303,56 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh, admin
         </View>
       </View>
       <View style={styles.countBadge}>
-        <Text style={styles.countBadgeText}>{filteredRows.length} records</Text>
+        <Text style={styles.countBadgeText}>{total} matching · {scopedTotal} total</Text>
       </View>
+      {fetchError ? <Text style={styles.filterNoteError}>{fetchError}</Text> : null}
       {loadingQuestions && selectedWard ? (
         <Text style={styles.filterNote}>Loading ward question columns…</Text>
       ) : (
         <Text style={styles.filterNote}>
           {!selectedWard
-            ? `All wards — ${filteredRows.length} records. Select a ward for question columns.`
+            ? `All wards — ${total} on this page. Select a ward for question columns.`
             : `${selectedWard} — ${dynamicColumns.length} ward question column(s).`}
         </Text>
       )}
     </View>
   );
 
-  if (loading && responses.length === 0) {
-    return (
-      <View style={styles.container}>
-        {toolbar}
+  return (
+    <View style={styles.container}>
+      {toolbar}
+      {loading && responses.length === 0 ? (
         <View style={styles.contentLoader}>
           <ActivityIndicator size="large" color={premium.login.emeraldDark} />
           <Text style={styles.loadingText}>Loading field records…</Text>
         </View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={styles.container}>
-      {toolbar}
-      <FlatList
-        data={filteredRows}
-        keyExtractor={(item) => String(item.id)}
-        renderItem={renderRecord}
-        refreshing={loading}
-        onRefresh={onRefresh}
-        keyboardShouldPersistTaps="handled"
-        style={styles.list}
-        contentContainerStyle={styles.listContent}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>No records for this filter.</Text>
-          </View>
-        }
-      />
+      ) : (
+        <FlatList
+          data={responses}
+          keyExtractor={(item) => String(item.id)}
+          renderItem={renderRecord}
+          refreshing={loading}
+          onRefresh={() => void loadPage()}
+          keyboardShouldPersistTaps="handled"
+          style={styles.list}
+          contentContainerStyle={styles.listContent}
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>No records for this filter.</Text>
+            </View>
+          }
+          ListFooterComponent={
+            total > 0 ? (
+              <TablePagination
+                total={total}
+                offset={offset}
+                pageSize={DEFAULT_PAGE_SIZE}
+                onPageChange={setOffset}
+              />
+            ) : null
+          }
+        />
+      )}
     </View>
   );
 }
@@ -365,6 +407,7 @@ const styles = StyleSheet.create({
   },
   countBadgeText: { fontSize: 12, fontWeight: '800', color: '#4338CA' },
   filterNote: { fontSize: 12, color: premium.textMuted, lineHeight: 18 },
+  filterNoteError: { fontSize: 12, color: '#DC2626', lineHeight: 18 },
   card: {
     backgroundColor: premium.bgCard,
     borderRadius: premium.radius.md,

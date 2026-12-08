@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -7,20 +7,11 @@ import {
   StyleSheet,
   ActivityIndicator,
 } from 'react-native';
-import axios from 'axios';
 import * as SecureStore from 'expo-secure-store';
-import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
-
-type SurveyUserRow = {
-  id: number;
-  username: string;
-  display_name: string;
-  mobile: string;
-  created_at: string;
-  disabled: boolean;
-};
+import { fetchSurveyUsersPage, type SurveyUserRow } from '../../helpers/surveyUsersApi';
+import TablePagination from './TablePagination';
 
 function formatDate(value: string) {
   try {
@@ -36,55 +27,54 @@ function formatDate(value: string) {
   }
 }
 
-function isListableUser(u: SurveyUserRow) {
-  const name = u.display_name?.toLowerCase() ?? '';
-  const username = u.username?.toLowerCase() ?? '';
-  return (
-    name !== 'admin@iswot.io' &&
-    !username.includes('admin_iswot') &&
-    !username.startsWith('surveyor_admin')
-  );
-}
-
 export default function UsersPanel() {
   const [users, setUsers] = useState<SurveyUserRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [pageSize] = useState(50);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
 
   useEffect(() => {
-    (async () => {
-      try {
-        const token = await SecureStore.getItemAsync('token');
-        if (!token) {
-          setError('Not signed in');
-          return;
-        }
-        const res = await axios.get(`${API_URL}/api/survey-users`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const rows = Array.isArray(res.data) ? res.data.filter(isListableUser) : [];
-        setUsers(rows);
-      } catch {
-        setError('Could not load survey users');
-      } finally {
-        setLoading(false);
+    const handle = setTimeout(() => setDebouncedQuery(query), 300);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [debouncedQuery]);
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const token = await SecureStore.getItemAsync('token');
+      if (!token) {
+        setError('Not signed in');
+        return;
       }
-    })();
-  }, []);
+      const page = await fetchSurveyUsersPage(token, {
+        limit: pageSize,
+        offset,
+        q: debouncedQuery,
+        sort: 'newest',
+      });
+      setUsers(page.items);
+      setTotal(page.total);
+    } catch {
+      setError('Could not load survey users');
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedQuery, offset, pageSize]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return users;
-    return users.filter(
-      (u) =>
-        u.display_name.toLowerCase().includes(q) ||
-        u.mobile.includes(q) ||
-        u.username.toLowerCase().includes(q)
-    );
-  }, [users, query]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
-  if (loading) {
+  if (loading && users.length === 0 && !error) {
     return (
       <View style={styles.contentLoader}>
         <ActivityIndicator size="large" color={premium.login.emeraldDark} />
@@ -93,7 +83,7 @@ export default function UsersPanel() {
     );
   }
 
-  if (error) {
+  if (error && users.length === 0) {
     return (
       <View style={styles.contentLoader}>
         <Text style={styles.errorText}>{error}</Text>
@@ -113,7 +103,7 @@ export default function UsersPanel() {
           style={styles.searchInput}
         />
         <View style={styles.countBadge}>
-          <Text style={styles.countText}>{filtered.length} users</Text>
+          <Text style={styles.countText}>{total} users</Text>
         </View>
       </View>
 
@@ -122,13 +112,18 @@ export default function UsersPanel() {
       </Text>
 
       <FlatList
-        data={filtered}
+        data={users}
         keyExtractor={(item) => String(item.id)}
         contentContainerStyle={styles.listContent}
+        refreshing={loading}
+        onRefresh={() => void reload()}
         ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={styles.emptyText}>No survey users found.</Text>
           </View>
+        }
+        ListFooterComponent={
+          <TablePagination total={total} offset={offset} pageSize={pageSize} onPageChange={setOffset} />
         }
         renderItem={({ item }) => (
           <View style={styles.card}>

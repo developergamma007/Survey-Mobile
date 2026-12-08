@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import CustomDropdown, { type DropdownOption } from '../CustomDropdown';
+import TablePagination from './TablePagination';
 import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 
 type AnalysisView = 'surveyor' | 'ward';
@@ -145,6 +146,8 @@ export default function VolunteerAnalysisPanel({
   const [view, setView] = useState<AnalysisView>('surveyor');
   const [sort, setSort] = useState<SortOption>('responses');
   const [mode, setMode] = useState<DisplayMode>('table');
+  const [tableOffset, setTableOffset] = useState(0);
+  const [tablePageSize] = useState(25);
 
   const assemblyOptions = useMemo<DropdownOption[]>(() => {
     let names = Array.from(new Set(responses.map((row) => row.assembly?.trim()).filter(Boolean))) as string[];
@@ -181,6 +184,15 @@ export default function VolunteerAnalysisPanel({
   }, [assemblyScoped]);
   const filtered = useMemo(() => assemblyScoped.filter((row) => matchesScope(row.gba_ward, ward)), [assemblyScoped, ward]);
   const rows = useMemo(() => view === 'surveyor' ? aggregateBySurveyor(filtered, sort) : aggregateByWard(filtered, sort), [filtered, view, sort]);
+
+  useEffect(() => {
+    setTableOffset(0);
+  }, [assembly, ward, view, sort]);
+
+  const visibleRows = useMemo(
+    () => rows.slice(tableOffset, tableOffset + tablePageSize),
+    [rows, tableOffset, tablePageSize],
+  );
   const gpsRows = useMemo(() => filtered.filter(hasGps), [filtered]);
   const stats = useMemo(() => ({
     responses: filtered.length,
@@ -227,12 +239,20 @@ export default function VolunteerAnalysisPanel({
 
     {mode === 'table' ? <View style={styles.resultsCard}>
       <Text style={styles.sectionTitle}>{view === 'surveyor' ? 'Surveyor activity' : 'Ward activity'}</Text>
-      {rows.map((row) => <View key={row.id} style={styles.resultRow}>
+      {visibleRows.map((row) => <View key={row.id} style={styles.resultRow}>
         <View style={styles.resultHeading}><View style={styles.personBadge}><Text style={styles.personBadgeText}>{row.name.charAt(0).toUpperCase()}</Text></View><View style={styles.resultHeadingText}><Text style={styles.resultName}>{row.name}</Text><Text style={styles.resultMeta}>{view === 'surveyor' ? row.mobile : row.assembly}</Text></View><View style={styles.responseBadge}><Text style={styles.responseBadgeValue}>{row.responses}</Text><Text style={styles.responseBadgeLabel}>responses</Text></View></View>
         <View style={styles.metricRow}><Metric label="GPS" value={row.gpsTagged} color="#059669" />{view === 'ward' && <Metric label="Surveyors" value={row.surveyors} color="#0284C7" />}<Metric label="Male" value={row.male} color="#C026D3" /><Metric label="Female" value={row.female} color="#E11D48" /><Metric label="Other" value={row.other} color="#475569" /></View>
         <Text style={styles.latest}>Latest: {formatDate(row.latest)}</Text>
       </View>)}
       {!rows.length && <EmptyState label="No survey activity matches this selection." />}
+      {rows.length > 0 ? (
+        <TablePagination
+          total={rows.length}
+          offset={tableOffset}
+          pageSize={tablePageSize}
+          onPageChange={setTableOffset}
+        />
+      ) : null}
     </View> : <View style={styles.mapCard}>
       <View style={styles.mapHeader}><View><Text style={styles.sectionTitle}>Captured location coverage</Text><Text style={styles.mapSub}>Tap a marker for respondent and surveyor details.</Text></View><TouchableOpacity onPress={onRefresh} style={styles.refresh}><Ionicons name="refresh-outline" size={16} color="#4338CA" /><Text style={styles.refreshText}>Refresh</Text></TouchableOpacity></View>
       <View style={styles.legend}><Legend color="#D946EF" label="Male" /><Legend color="#FB7185" label="Female" /><Legend color="#64748B" label="Other / not recorded" /></View>

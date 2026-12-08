@@ -9,15 +9,14 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import axios from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
-import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import { clearCachedProfile, fetchSurveyorProfile, saveCachedProfile } from '../../helpers/surveyorSession';
 import { isAssemblyScopedAdmin, lockedAssemblyLabel } from '../../helpers/adminAssemblyScope';
 import { isResponsesAdmin } from '../../helpers/adminUsers';
+import { fetchAllSurveyResponses } from '../../helpers/responsesApi';
 import AdminTabBar, { type AdminTab } from '../../components/admin/AdminTabBar';
 import InsightsPanel from '../../components/admin/InsightsPanel';
 import FieldRecordsPanel from '../../components/admin/FieldRecordsPanel';
@@ -30,6 +29,8 @@ import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 
 const VALID_TABS = new Set<AdminTab>(['insights', 'list', 'questions', 'fields', 'users', 'admins', 'volunteer-analysis']);
 
+const TABS_NEEDING_FULL_RESPONSES: AdminTab[] = ['insights', 'volunteer-analysis'];
+
 function parseTab(value: string | string[] | undefined): AdminTab {
   const raw = Array.isArray(value) ? value[0] : value;
   return raw && VALID_TABS.has(raw as AdminTab) ? (raw as AdminTab) : 'insights';
@@ -40,6 +41,7 @@ export default function AdminDashboard() {
   const params = useLocalSearchParams<{ tab?: string }>();
   const [activeTab, setActiveTab] = useState<AdminTab>(() => parseTab(params.tab));
   const [responses, setResponses] = useState<SurveyResponseRow[]>([]);
+  const [responsesLoading, setResponsesLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -49,7 +51,7 @@ export default function AdminDashboard() {
     setActiveTab(parseTab(params.tab));
   }, [params.tab]);
 
-  const fetchResponses = useCallback(async () => {
+  const initAuth = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -67,18 +69,7 @@ export default function AdminDashboard() {
         router.replace('/(tabs)/profile');
         return;
       }
-
-      const res = await axios.get(`${API_URL}/api/responses`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setResponses(Array.isArray(res.data) ? res.data : []);
-    } catch (e: unknown) {
-      if (axios.isAxiosError(e) && (e.response?.status === 401 || e.response?.status === 403)) {
-        await SecureStore.deleteItemAsync('token');
-        await clearCachedProfile();
-        router.replace('/(tabs)/profile');
-        return;
-      }
+    } catch {
       setError('Error loading data');
     } finally {
       setLoading(false);
@@ -87,8 +78,28 @@ export default function AdminDashboard() {
   }, [router]);
 
   useEffect(() => {
-    fetchResponses();
-  }, [fetchResponses]);
+    void initAuth();
+  }, [initAuth]);
+
+  const fetchFullResponses = useCallback(async () => {
+    setResponsesLoading(true);
+    setError(null);
+    try {
+      const token = await SecureStore.getItemAsync('token');
+      if (!token) return;
+      setResponses(await fetchAllSurveyResponses(token));
+    } catch {
+      setError('Error loading survey responses');
+    } finally {
+      setResponsesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!TABS_NEEDING_FULL_RESPONSES.includes(activeTab)) return;
+    if (!adminProfile) return;
+    void fetchFullResponses();
+  }, [activeTab, adminProfile, fetchFullResponses]);
 
   const handleLogout = () => {
     Alert.alert('Sign out', 'Sign out of your admin account?', [
@@ -111,7 +122,7 @@ export default function AdminDashboard() {
   };
 
   const showInitialLoader = !authChecked && loading;
-  const showContentError = authChecked && error && responses.length === 0;
+  const showContentError = authChecked && error && !adminProfile;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
@@ -149,35 +160,46 @@ export default function AdminDashboard() {
         {showInitialLoader ? (
           <View style={styles.contentLoader}>
             <ActivityIndicator size="large" color={premium.login.emeraldDark} />
-            <Text style={styles.loadingText}>Syncing survey intelligence…</Text>
+            <Text style={styles.loadingText}>Opening admin dashboard…</Text>
           </View>
         ) : showContentError ? (
           <View style={styles.contentLoader}>
             <Ionicons name="alert-circle-outline" size={40} color="#DC2626" />
             <Text style={styles.errorTitle}>Data Fetch Failed</Text>
             <Text style={styles.errorSub}>{error}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={fetchResponses}>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => void initAuth()}>
               <Text style={styles.retryBtnText}>Retry Connection</Text>
             </TouchableOpacity>
           </View>
         ) : (
           <>
-            {activeTab === 'insights' && <InsightsPanel data={responses} />}
-            {activeTab === 'list' && (
-              <FieldRecordsPanel
-                responses={responses}
-                loading={loading}
-                onRefresh={fetchResponses}
-                adminProfile={adminProfile}
-              />
-            )}
+            {activeTab === 'insights' &&
+              (responsesLoading && responses.length === 0 ? (
+                <View style={styles.contentLoader}>
+                  <ActivityIndicator size="large" color={premium.login.emeraldDark} />
+                  <Text style={styles.loadingText}>Loading insights…</Text>
+                </View>
+              ) : (
+                <InsightsPanel data={responses} />
+              ))}
+            {activeTab === 'list' && <FieldRecordsPanel adminProfile={adminProfile} />}
             {activeTab === 'questions' && <SurveyFlowPanel />}
             {activeTab === 'fields' && <FormFieldsPanel adminProfile={adminProfile} />}
             {activeTab === 'users' && <UsersPanel />}
             {activeTab === 'admins' && <AdminsPanel adminProfile={adminProfile} />}
-            {activeTab === 'volunteer-analysis' && (
-              <VolunteerAnalysisPanel responses={responses} onRefresh={fetchResponses} adminProfile={adminProfile} />
-            )}
+            {activeTab === 'volunteer-analysis' &&
+              (responsesLoading && responses.length === 0 ? (
+                <View style={styles.contentLoader}>
+                  <ActivityIndicator size="large" color={premium.login.emeraldDark} />
+                  <Text style={styles.loadingText}>Loading volunteer analysis…</Text>
+                </View>
+              ) : (
+                <VolunteerAnalysisPanel
+                  responses={responses}
+                  onRefresh={fetchFullResponses}
+                  adminProfile={adminProfile}
+                />
+              ))}
           </>
         )}
       </View>
