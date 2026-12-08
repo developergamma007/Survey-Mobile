@@ -16,7 +16,7 @@ import { premium } from '../../constants/premiumTheme';
 import { clearCachedProfile, fetchSurveyorProfile, saveCachedProfile } from '../../helpers/surveyorSession';
 import { isAssemblyScopedAdmin, lockedAssemblyLabel } from '../../helpers/adminAssemblyScope';
 import { isResponsesAdmin } from '../../helpers/adminUsers';
-import { fetchAllSurveyResponses } from '../../helpers/responsesApi';
+import { fetchAllSurveyResponsesForAnalytics } from '../../helpers/responsesApi';
 import AdminTabBar, { type AdminTab } from '../../components/admin/AdminTabBar';
 import InsightsPanel from '../../components/admin/InsightsPanel';
 import FieldRecordsPanel from '../../components/admin/FieldRecordsPanel';
@@ -87,7 +87,7 @@ export default function AdminDashboard() {
     try {
       const token = await SecureStore.getItemAsync('token');
       if (!token) return;
-      setResponses(await fetchAllSurveyResponses(token));
+      setResponses(await fetchAllSurveyResponsesForAnalytics(token));
     } catch {
       setError('Error loading survey responses');
     } finally {

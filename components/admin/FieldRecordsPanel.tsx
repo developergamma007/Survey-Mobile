@@ -35,7 +35,10 @@ import {
   FIELD_RECORDS_UNASSIGNED_WARD,
   isFieldRecordsRealWard,
 } from '../../helpers/fieldRecordsFilter';
-import { fetchAllSurveyResponses, fetchSurveyResponsesPage } from '../../helpers/responsesApi';
+import {
+  fetchAllSurveyResponsesForExport,
+  fetchSurveyResponsesPage,
+} from '../../helpers/responsesApi';
 import TablePagination from './TablePagination';
 import * as SecureStore from 'expo-secure-store';
 
@@ -168,7 +171,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     try {
       const token = await SecureStore.getItemAsync('token');
       if (!token) return;
-      const allRows = await fetchAllSurveyResponses(token, selectedWard);
+      const allRows = await fetchAllSurveyResponsesForExport(token, selectedWard);
       const slug =
         selectedWard === FIELD_RECORDS_UNASSIGNED_ASSEMBLY
           ? 'unassigned-assembly'

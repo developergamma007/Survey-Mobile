@@ -3,7 +3,8 @@ import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
-import { SimpleBarChart } from '../SurveyCharts';
+import PieDonutChart from '../PieDonutChart';
+import { buildFieldDistribution } from '../../helpers/surveyAnalytics';
 import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 
 type Props = {
@@ -27,7 +28,7 @@ function StatCard({
         <Text style={styles.statLabel} numberOfLines={1}>
           {label}
         </Text>
-        <Text style={styles.statValue} numberOfLines={1}>
+        <Text style={styles.statValue} numberOfLines={2}>
           {value}
         </Text>
       </View>
@@ -38,44 +39,46 @@ function StatCard({
   );
 }
 
-export default function InsightsPanel({ data }: Props) {
-  const partyData = useMemo(() => {
-    const counts: Record<string, number> = {};
-    data.forEach((r) => {
-      [r.q1, r.q2, r.q3, r.q4].forEach((party) => {
-        if (party) {
-          const key = party.toLowerCase();
-          counts[key] = (counts[key] || 0) + 1;
-        }
-      });
+function buildPartySlices(data: SurveyResponseRow[]) {
+  const counts: Record<string, number> = {};
+  data.forEach((r) => {
+    [r.q1, r.q2, r.q3, r.q4].forEach((party) => {
+      if (!party?.trim()) return;
+      const key = party.trim();
+      const name = key.charAt(0).toUpperCase() + key.slice(1);
+      counts[name] = (counts[name] || 0) + 1;
     });
-    return Object.entries(counts)
-      .map(([name, count]) => ({
-        label: name.charAt(0).toUpperCase() + name.slice(1),
-        count,
-      }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 8);
-  }, [data]);
+  });
+  const sorted = Object.entries(counts)
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => b.value - a.value);
+  if (sorted.length <= 8) return sorted;
+  const head = sorted.slice(0, 7);
+  const rest = sorted.slice(7).reduce((s, x) => s + x.value, 0);
+  if (rest > 0) head.push({ name: 'Other', value: rest });
+  return head;
+}
 
-  const genderData = useMemo(() => {
-    const counts: Record<string, number> = {};
-    data.forEach((r) => {
-      if (r.interviewer_gender) {
-        const key = r.interviewer_gender.toLowerCase();
-        counts[key] = (counts[key] || 0) + 1;
-      }
-    });
-    return Object.entries(counts).map(([name, count]) => ({
-      label: name.charAt(0).toUpperCase() + name.slice(1),
-      count,
-    }));
-  }, [data]);
+export default function InsightsPanel({ data }: Props) {
+  const genderData = useMemo(
+    () => buildFieldDistribution(data, (row) => row.interviewer_gender ?? null),
+    [data],
+  );
+  const casteData = useMemo(
+    () => buildFieldDistribution(data, (row) => row.interviewer_caste ?? null),
+    [data],
+  );
+  const educationData = useMemo(
+    () => buildFieldDistribution(data, (row) => row.interviewer_education ?? null),
+    [data],
+  );
+  const partyData = useMemo(() => buildPartySlices(data), [data]);
 
   const totalResponses = data.length;
   const uniqueWards = new Set(data.map((r) => r.gba_ward).filter(Boolean)).size;
   const uniqueSurveyors = new Set(data.map((r) => r.surveyor_name).filter(Boolean)).size;
-  const topParty = partyData[0]?.label ?? 'N/A';
+  const topAnswer =
+    [...genderData, ...casteData, ...partyData].sort((a, b) => b.value - a.value)[0]?.name ?? 'N/A';
 
   return (
     <ScrollView
@@ -83,31 +86,35 @@ export default function InsightsPanel({ data }: Props) {
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
+      <Text style={styles.heading}>Insights</Text>
+      <Text style={styles.sub}>Demographics and party trends for loaded responses.</Text>
+
       <View style={styles.statsGrid}>
         <StatCard icon="people-outline" label="Total Responses" value={totalResponses} color="#3B82F6" />
         <StatCard icon="location-outline" label="Unique Wards" value={uniqueWards} color="#10B981" />
         <StatCard icon="pulse-outline" label="Active Surveyors" value={uniqueSurveyors} color="#F59E0B" />
-        <StatCard icon="bar-chart-outline" label="Top Party Trend" value={topParty} color="#8B5CF6" />
+        <StatCard icon="bar-chart-outline" label="Top Answer" value={topAnswer} color="#8B5CF6" />
       </View>
 
+      {genderData.length > 0 ? <PieDonutChart title="Gender" data={genderData} /> : null}
+      {casteData.length > 0 ? <PieDonutChart title="Caste" data={casteData} /> : null}
+      {educationData.length > 0 ? <PieDonutChart title="Education" data={educationData} /> : null}
       {partyData.length > 0 ? (
-        <SimpleBarChart data={partyData} title="Party Preferences (Cumulative)" />
+        <PieDonutChart title="Party preferences (Q1–Q4)" data={partyData} />
       ) : (
         <View style={styles.emptyCard}>
-          <Text style={styles.emptyText}>No party preference data yet.</Text>
+          <Text style={styles.emptyText}>No chart data for this selection.</Text>
         </View>
       )}
-
-      {genderData.length > 0 ? (
-        <SimpleBarChart data={genderData} title="Respondent Gender Distribution" />
-      ) : null}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
-  content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 24, gap: 4 },
+  content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 24 },
+  heading: { fontSize: 16, fontWeight: '900', color: premium.text, marginBottom: 2 },
+  sub: { fontSize: 11, color: premium.textMuted, marginBottom: 10, lineHeight: 16 },
   statsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -129,7 +136,7 @@ const styles = StyleSheet.create({
   },
   statTextWrap: { flex: 1, minWidth: 0 },
   statLabel: { fontSize: 10, fontWeight: '600', color: premium.textMuted },
-  statValue: { fontSize: 18, fontWeight: '900', color: premium.text, marginTop: 2 },
+  statValue: { fontSize: 15, fontWeight: '900', color: premium.text, marginTop: 2 },
   statIcon: {
     width: 32,
     height: 32,
