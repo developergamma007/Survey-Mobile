@@ -15,7 +15,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
-import { clearCachedProfile, fetchSurveyorProfile } from '../../helpers/surveyorSession';
+import { clearCachedProfile, fetchSurveyorProfile, saveCachedProfile } from '../../helpers/surveyorSession';
+import { isAssemblyScopedAdmin, lockedAssemblyLabel } from '../../helpers/adminAssemblyScope';
 import { isResponsesAdmin } from '../../helpers/adminUsers';
 import AdminTabBar, { type AdminTab } from '../../components/admin/AdminTabBar';
 import InsightsPanel from '../../components/admin/InsightsPanel';
@@ -24,9 +25,10 @@ import SurveyFlowPanel from '../../components/admin/SurveyFlowPanel';
 import FormFieldsPanel from '../../components/admin/FormFieldsPanel';
 import UsersPanel from '../../components/admin/UsersPanel';
 import VolunteerAnalysisPanel from '../../components/admin/VolunteerAnalysisPanel';
+import AdminsPanel from '../../components/admin/AdminsPanel';
 import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 
-const VALID_TABS = new Set<AdminTab>(['insights', 'list', 'questions', 'fields', 'users', 'volunteer-analysis']);
+const VALID_TABS = new Set<AdminTab>(['insights', 'list', 'questions', 'fields', 'users', 'admins', 'volunteer-analysis']);
 
 function parseTab(value: string | string[] | undefined): AdminTab {
   const raw = Array.isArray(value) ? value[0] : value;
@@ -41,6 +43,7 @@ export default function AdminDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [adminProfile, setAdminProfile] = useState<Awaited<ReturnType<typeof fetchSurveyorProfile>> | null>(null);
 
   useEffect(() => {
     setActiveTab(parseTab(params.tab));
@@ -57,7 +60,9 @@ export default function AdminDashboard() {
       }
 
       const profile = await fetchSurveyorProfile(token);
-      if (!isResponsesAdmin(profile.username)) {
+      await saveCachedProfile(profile);
+      setAdminProfile(profile);
+      if (!isResponsesAdmin(profile)) {
         Alert.alert('Access denied', 'Field records are only available to the admin account.');
         router.replace('/(tabs)/profile');
         return;
@@ -131,6 +136,13 @@ export default function AdminDashboard() {
         </View>
 
         <AdminTabBar active={activeTab} onChange={changeTab} />
+        {isAssemblyScopedAdmin(adminProfile) ? (
+          <View style={styles.scopeBanner}>
+            <Text style={styles.scopeBannerText}>
+              Assembly: {lockedAssemblyLabel(adminProfile)}
+            </Text>
+          </View>
+        ) : null}
       </View>
 
       <View style={styles.panel}>
@@ -152,12 +164,20 @@ export default function AdminDashboard() {
           <>
             {activeTab === 'insights' && <InsightsPanel data={responses} />}
             {activeTab === 'list' && (
-              <FieldRecordsPanel responses={responses} loading={loading} onRefresh={fetchResponses} />
+              <FieldRecordsPanel
+                responses={responses}
+                loading={loading}
+                onRefresh={fetchResponses}
+                adminProfile={adminProfile}
+              />
             )}
             {activeTab === 'questions' && <SurveyFlowPanel />}
-            {activeTab === 'fields' && <FormFieldsPanel />}
+            {activeTab === 'fields' && <FormFieldsPanel adminProfile={adminProfile} />}
             {activeTab === 'users' && <UsersPanel />}
-            {activeTab === 'volunteer-analysis' && <VolunteerAnalysisPanel responses={responses} onRefresh={fetchResponses} />}
+            {activeTab === 'admins' && <AdminsPanel adminProfile={adminProfile} />}
+            {activeTab === 'volunteer-analysis' && (
+              <VolunteerAnalysisPanel responses={responses} onRefresh={fetchResponses} adminProfile={adminProfile} />
+            )}
           </>
         )}
       </View>
@@ -237,4 +257,15 @@ const styles = StyleSheet.create({
   },
   signOutText: { fontSize: 12, fontWeight: '700', color: '#64748B' },
   panel: { flex: 1, minHeight: 0 },
+  scopeBanner: {
+    marginHorizontal: SCREEN_PADDING,
+    marginBottom: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#CCFBF1',
+    borderWidth: 1,
+    borderColor: '#5EEAD4',
+  },
+  scopeBannerText: { fontSize: 11, fontWeight: '800', color: '#0F766E' },
 });

@@ -23,6 +23,12 @@ import {
   VOTER_FIELD_LABELS,
   type SurveyFieldConfig,
 } from '../../helpers/surveyFieldConfig';
+import type { SurveyorProfile } from '../../helpers/surveyorSession';
+import {
+  filterAssembliesForAdmin,
+  isAssemblyScopedAdmin,
+  lockedAssemblyNo,
+} from '../../helpers/adminAssemblyScope';
 
 function CheckboxRow({
   label,
@@ -41,7 +47,7 @@ function CheckboxRow({
   );
 }
 
-export default function FormFieldsPanel() {
+export default function FormFieldsPanel({ adminProfile }: { adminProfile?: SurveyorProfile | null }) {
   const [config, setConfig] = useState<SurveyFieldConfig>(DEFAULT_SURVEY_FIELD_CONFIG);
   const [assemblies, setAssemblies] = useState<Array<{ assembly_no: number; assembly_name_en: string | null }>>([]);
   const [wards, setWards] = useState<Array<{ id: number; ward_name_en: string }>>([]);
@@ -55,14 +61,20 @@ export default function FormFieldsPanel() {
     (async () => {
       try {
         const res = await axios.get(`${API_URL}/api/assemblies`);
-        setAssemblies(Array.isArray(res.data) ? res.data : []);
+        const rows = Array.isArray(res.data) ? res.data : [];
+        setAssemblies(filterAssembliesForAdmin(rows, adminProfile));
       } catch {
         setAssemblies([]);
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [adminProfile]);
+
+  useEffect(() => {
+    const lock = lockedAssemblyNo(adminProfile);
+    if (lock != null) setAssemblyNo(String(lock));
+  }, [adminProfile]);
 
   useEffect(() => {
     if (!assemblyNo) {
@@ -98,7 +110,9 @@ export default function FormFieldsPanel() {
   }, [assemblyNo, wardId]);
 
   const assemblyOptions: DropdownOption[] = [
-    { id: '', label: 'Global settings (all assemblies)' },
+    ...(!isAssemblyScopedAdmin(adminProfile)
+      ? [{ id: '', label: 'Global settings (all assemblies)' }]
+      : []),
     ...assemblies.map((assembly) => ({
       id: String(assembly.assembly_no),
       label: `${assembly.assembly_name_en || `Assembly ${assembly.assembly_no}`} (${assembly.assembly_no})`,

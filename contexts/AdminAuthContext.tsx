@@ -60,7 +60,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     refreshAdminAuth();
   }, [refreshAdminAuth]);
 
-  const isAdminAuthenticated = isResponsesAdmin(profile?.username);
+  const isAdminAuthenticated = isResponsesAdmin(profile);
   const isSurveyorLoggedIn = !!profile && !isAdminAuthenticated;
 
   return (

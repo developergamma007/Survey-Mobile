@@ -11,6 +11,10 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { premium } from '../../constants/premiumTheme';
+import {
+  FIELD_RECORDS_UNASSIGNED_ASSEMBLY,
+  FIELD_RECORDS_UNASSIGNED_WARD,
+} from '../../helpers/fieldRecordsFilter';
 
 type Ward = { id: number; ward_name_en: string };
 
@@ -18,13 +22,26 @@ type Props = {
   wards: Ward[];
   value: string;
   onChange: (wardName: string) => void;
+  unassignedAssemblyCount?: number;
+  unassignedWardCount?: number;
 };
 
-export default function WardFilterSelect({ wards, value, onChange }: Props) {
+export default function WardFilterSelect({
+  wards,
+  value,
+  onChange,
+  unassignedAssemblyCount = 0,
+  unassignedWardCount = 0,
+}: Props) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
 
-  const selectedLabel = value || 'All Wards';
+  const selectedLabel =
+    value === FIELD_RECORDS_UNASSIGNED_ASSEMBLY
+      ? `Unassigned assembly (${unassignedAssemblyCount})`
+      : value === FIELD_RECORDS_UNASSIGNED_WARD
+        ? `Unassigned ward (${unassignedWardCount})`
+        : value || 'All Wards';
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -69,6 +86,40 @@ export default function WardFilterSelect({ wards, value, onChange }: Props) {
             >
               <Text style={[styles.optionText, !value && styles.optionTextSelected]}>All Wards</Text>
               {!value ? <Ionicons name="checkmark" size={16} color="#4338CA" /> : null}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.option, value === FIELD_RECORDS_UNASSIGNED_ASSEMBLY && styles.optionSelected]}
+              onPress={() => select(FIELD_RECORDS_UNASSIGNED_ASSEMBLY)}
+            >
+              <Text
+                style={[
+                  styles.optionText,
+                  value === FIELD_RECORDS_UNASSIGNED_ASSEMBLY && styles.optionTextSelected,
+                ]}
+              >
+                Unassigned assembly ({unassignedAssemblyCount})
+              </Text>
+              {value === FIELD_RECORDS_UNASSIGNED_ASSEMBLY ? (
+                <Ionicons name="checkmark" size={16} color="#4338CA" />
+              ) : null}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.option, value === FIELD_RECORDS_UNASSIGNED_WARD && styles.optionSelected]}
+              onPress={() => select(FIELD_RECORDS_UNASSIGNED_WARD)}
+            >
+              <Text
+                style={[
+                  styles.optionText,
+                  value === FIELD_RECORDS_UNASSIGNED_WARD && styles.optionTextSelected,
+                ]}
+              >
+                Unassigned ward ({unassignedWardCount})
+              </Text>
+              {value === FIELD_RECORDS_UNASSIGNED_WARD ? (
+                <Ionicons name="checkmark" size={16} color="#4338CA" />
+              ) : null}
             </TouchableOpacity>
 
             <FlatList

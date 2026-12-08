@@ -63,7 +63,7 @@ export default function PulseSyncLoginScreen({
     await saveCachedProfile(userProfile);
     await onLoggedIn();
 
-    if (isResponsesAdmin(userProfile.username)) {
+    if (isResponsesAdmin(userProfile)) {
       router.replace('/admin');
       return;
     }

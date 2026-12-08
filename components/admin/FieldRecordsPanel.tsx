@@ -17,6 +17,7 @@ import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import WardFilterSelect from './WardFilterSelect';
+import { canViewFieldRecordAudio } from '../../helpers/adminUsers';
 import FieldRecordAudioPlayer from '../FieldRecordAudioPlayer';
 import {
   BASE_RECORD_COLUMNS,
@@ -29,6 +30,14 @@ import {
   type SurveyResponseRow,
 } from '../../helpers/fieldRecords';
 import { exportRecordsCsv } from '../../helpers/surveyAudioExport';
+import {
+  FIELD_RECORDS_UNASSIGNED_ASSEMBLY,
+  FIELD_RECORDS_UNASSIGNED_WARD,
+  countUnassignedAssembly,
+  countUnassignedWard,
+  filterFieldRecordsByWard,
+  isFieldRecordsRealWard,
+} from '../../helpers/fieldRecordsFilter';
 
 type Ward = { id: number; ward_name_en: string };
 type WardQuestion = { id: number; text: string; options: string };
@@ -49,9 +58,11 @@ type Props = {
   responses: SurveyResponseRow[];
   loading: boolean;
   onRefresh: () => void;
+  adminProfile?: import('../../helpers/surveyorSession').SurveyorProfile | null;
 };
 
-export default function FieldRecordsPanel({ responses, loading, onRefresh }: Props) {
+export default function FieldRecordsPanel({ responses, loading, onRefresh, adminProfile }: Props) {
+  const showAudio = canViewFieldRecordAudio(adminProfile);
   const [wards, setWards] = useState<Ward[]>([]);
   const [selectedWard, setSelectedWard] = useState<string>(ALL_WARDS);
   const [wardQuestions, setWardQuestions] = useState<WardQuestion[]>([]);
@@ -68,8 +79,11 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh }: Pro
       .catch(() => setWards([]));
   }, []);
 
+  const unassignedAssemblyCount = useMemo(() => countUnassignedAssembly(responses), [responses]);
+  const unassignedWardCount = useMemo(() => countUnassignedWard(responses), [responses]);
+
   useEffect(() => {
-    if (!selectedWard) {
+    if (!isFieldRecordsRealWard(selectedWard)) {
       setWardQuestions([]);
       return;
     }
@@ -82,7 +96,7 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh }: Pro
   }, [selectedWard]);
 
   const dynamicColumns: RecordColumn[] = useMemo(() => {
-    if (!selectedWard) return [];
+    if (!isFieldRecordsRealWard(selectedWard)) return [];
     return wardQuestions.map((q) => {
       const key = questionAnswerKey(q.text);
       return {
@@ -94,15 +108,23 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh }: Pro
     });
   }, [selectedWard, wardQuestions]);
 
-  const visibleColumns = useMemo(
-    () => [...BASE_RECORD_COLUMNS, ...dynamicColumns],
-    [dynamicColumns]
+  const baseColumns = useMemo(
+    () =>
+      showAudio
+        ? BASE_RECORD_COLUMNS
+        : BASE_RECORD_COLUMNS.filter((col) => col.key !== 'audio'),
+    [showAudio],
   );
 
-  const filteredRows = useMemo(() => {
-    if (!selectedWard) return responses;
-    return responses.filter((r) => r.gba_ward === selectedWard);
-  }, [responses, selectedWard]);
+  const visibleColumns = useMemo(
+    () => [...baseColumns, ...dynamicColumns],
+    [baseColumns, dynamicColumns],
+  );
+
+  const filteredRows = useMemo(
+    () => filterFieldRecordsByWard(responses, selectedWard),
+    [responses, selectedWard],
+  );
 
   const handleExport = async () => {
     if (filteredRows.length === 0) {
@@ -111,9 +133,14 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh }: Pro
     }
     setExporting(true);
     try {
-      const slug = selectedWard
-        ? selectedWard.replace(/[^a-z0-9]+/gi, '-').toLowerCase()
-        : 'all';
+      const slug =
+        selectedWard === FIELD_RECORDS_UNASSIGNED_ASSEMBLY
+          ? 'unassigned-assembly'
+          : selectedWard === FIELD_RECORDS_UNASSIGNED_WARD
+            ? 'unassigned-ward'
+            : selectedWard
+              ? selectedWard.replace(/[^a-z0-9]+/gi, '-').toLowerCase()
+              : 'all';
       await exportRecordsCsv(filteredRows, visibleColumns, `field-records-${slug}.csv`);
     } catch {
       Alert.alert('Export failed', 'Could not export CSV.');
@@ -183,9 +210,11 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh }: Pro
           </View>
         </View>
 
-        <View style={styles.audioRow}>
-          <FieldRecordAudioPlayer surveyId={item.id} hasAudio={audio} />
-        </View>
+        {showAudio ? (
+          <View style={styles.audioRow}>
+            <FieldRecordAudioPlayer surveyId={item.id} hasAudio={audio} />
+          </View>
+        ) : null}
         <TouchableOpacity
           style={styles.expandHint}
           onPress={() => setExpandedId(isExpanded ? null : item.id)}
@@ -212,7 +241,13 @@ export default function FieldRecordsPanel({ responses, loading, onRefresh }: Pro
   const toolbar = (
     <View style={styles.toolbar}>
       <View style={styles.toolbarRow}>
-        <WardFilterSelect wards={wards} value={selectedWard} onChange={setSelectedWard} />
+        <WardFilterSelect
+          wards={wards}
+          value={selectedWard}
+          onChange={setSelectedWard}
+          unassignedAssemblyCount={unassignedAssemblyCount}
+          unassignedWardCount={unassignedWardCount}
+        />
         <View style={styles.exportCol}>
           <View style={styles.exportLabelSpacer} />
           <TouchableOpacity

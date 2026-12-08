@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -128,7 +128,18 @@ function mapRegion(rows: SurveyResponseRow[]): Region {
   };
 }
 
-export default function VolunteerAnalysisPanel({ responses, onRefresh }: { responses: SurveyResponseRow[]; onRefresh: () => void }) {
+import type { SurveyorProfile } from '../../helpers/surveyorSession';
+import { isAssemblyScopedAdmin, lockedAssemblyLabel, matchesLockedAssemblyName } from '../../helpers/adminAssemblyScope';
+
+export default function VolunteerAnalysisPanel({
+  responses,
+  onRefresh,
+  adminProfile,
+}: {
+  responses: SurveyResponseRow[];
+  onRefresh: () => void;
+  adminProfile?: SurveyorProfile | null;
+}) {
   const [assembly, setAssembly] = useState(ALL);
   const [ward, setWard] = useState(ALL);
   const [view, setView] = useState<AnalysisView>('surveyor');
@@ -136,13 +147,29 @@ export default function VolunteerAnalysisPanel({ responses, onRefresh }: { respo
   const [mode, setMode] = useState<DisplayMode>('table');
 
   const assemblyOptions = useMemo<DropdownOption[]>(() => {
-    const names = Array.from(new Set(responses.map((row) => row.assembly?.trim()).filter(Boolean))) as string[];
+    let names = Array.from(new Set(responses.map((row) => row.assembly?.trim()).filter(Boolean))) as string[];
+    const lockLabel = lockedAssemblyLabel(adminProfile);
+    if (lockLabel) {
+      names = names.filter((name) => matchesLockedAssemblyName(name, adminProfile));
+    }
     return [
-      { id: ALL, label: `All Assemblies (${responses.length})` },
+      ...(!isAssemblyScopedAdmin(adminProfile)
+        ? [{ id: ALL, label: `All Assemblies (${responses.length})` }]
+        : []),
       ...names.sort().map((name) => ({ id: name, label: `${name} (${responses.filter((row) => row.assembly?.trim() === name).length})` })),
-      ...(responses.some((row) => !row.assembly?.trim()) ? [{ id: UNASSIGNED, label: 'Unassigned Assembly' }] : []),
+      ...(!isAssemblyScopedAdmin(adminProfile) && responses.some((row) => !row.assembly?.trim())
+        ? [{ id: UNASSIGNED, label: 'Unassigned Assembly' }]
+        : []),
     ];
-  }, [responses]);
+  }, [responses, adminProfile]);
+
+  useEffect(() => {
+    const lockLabel = lockedAssemblyLabel(adminProfile);
+    if (lockLabel) {
+      setAssembly(lockLabel);
+      setWard(ALL);
+    }
+  }, [adminProfile]);
   const assemblyScoped = useMemo(() => responses.filter((row) => matchesScope(row.assembly, assembly)), [responses, assembly]);
   const wardOptions = useMemo<DropdownOption[]>(() => {
     const names = Array.from(new Set(assemblyScoped.map((row) => row.gba_ward?.trim()).filter(Boolean))) as string[];

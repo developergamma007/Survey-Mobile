@@ -22,6 +22,14 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
+        name="logs"
+        options={{
+          title: 'Logs',
+          href: isAdminAuthenticated ? null : undefined,
+          tabBarIcon: ({ color }) => <Ionicons name="list-outline" size={24} color={color} />,
+        }}
+      />
+      <Tabs.Screen
         name="profile"
         options={{
           title: 'Account',

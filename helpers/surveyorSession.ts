@@ -7,6 +7,9 @@ export type SurveyorProfile = {
   display_name: string;
   mobile: string;
   is_admin: boolean;
+  assembly_scope_no?: number | null;
+  assembly_scope_name?: string | null;
+  is_platform_admin?: boolean;
 };
 
 const PROFILE_KEY = 'surveyor_profile';

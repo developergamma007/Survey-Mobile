@@ -23,6 +23,11 @@ import { surveyorDefaults, type SurveyorProfile } from '../../helpers/surveyorSe
 import PulseSyncLoginScreen from '../../components/PulseSyncLoginScreen';
 import { MAX_SURVEY_AUDIO_MS } from '../../helpers/audioLimits';
 import { parseQuestionConfig, questionAnswerKey, readTextAnswerMap, splitQuestionText, writeTextAnswer } from '../../helpers/surveyText';
+import {
+    enqueueOfflineSubmission,
+    isLikelyOfflineError,
+    processOfflineQueue,
+} from '../../helpers/offlineQueue';
 
 const INCOME_OPTIONS = [
     { id: 'Below 10,000', label: 'Below ₹10,000' },
@@ -123,6 +128,9 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         dynamicAnswers: {} as Record<string, string>,
     });
     const [mySurveyEntryCount, setMySurveyEntryCount] = useState<number | null>(null);
+    const [entrySummaryRows, setEntrySummaryRows] = useState<
+        Array<{ sno: number; booth_no: string; booth_name: string; entries: number }>
+    >([]);
 
     const [fieldConfig, setFieldConfig] = useState<SurveyFieldConfig>(DEFAULT_FIELD_CONFIG);
     const [linkedWardName, setLinkedWardName] = useState('');
@@ -353,6 +361,14 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
     async function handleStartSurvey() {
         if (isStarting) return;
+        if ((sf.ward ?? true) && !form.gbaWardId) {
+            Alert.alert('Ward required', 'Select Ward Name / Assembly Name before starting.');
+            return;
+        }
+        if ((sf.pollingStation ?? true) && !useManualBooth && !form.pollingStationId) {
+            Alert.alert('Polling station required', 'Select a polling station before starting.');
+            return;
+        }
         setIsStarting(true);
         try {
             await startRecording();
@@ -373,10 +389,16 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
             try {
                 const token = await SecureStore.getItemAsync('token');
                 if (!token) return;
-                const response = await axios.get(`${API_URL}/api/my-survey-entry-count`, {
-                    headers: { Authorization: `Bearer ${token}` },
-                });
-                if (active) setMySurveyEntryCount(Number(response.data?.entry_count) || 0);
+                const headers = { Authorization: `Bearer ${token}` };
+                const [countRes, summaryRes] = await Promise.all([
+                    axios.get(`${API_URL}/api/my-survey-entry-count`, { headers }),
+                    axios.get(`${API_URL}/api/my-survey-entry-summary`, { headers }),
+                ]);
+                if (active) setMySurveyEntryCount(Number(countRes.data?.entry_count) || 0);
+                if (active && Array.isArray(summaryRes.data?.rows)) {
+                    setEntrySummaryRows(summaryRes.data.rows);
+                }
+                if (active) void processOfflineQueue(token);
             } catch {
                 if (active) setMySurveyEntryCount(null);
             }
@@ -403,6 +425,10 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         }
         if ((sf.ward ?? true) && !form.gbaWard) {
             Alert.alert('Error', 'Please select a ward before submitting.');
+            return;
+        }
+        if ((sf.pollingStation ?? true) && !useManualBooth && !form.pollingStationId) {
+            Alert.alert('Error', 'Please select a polling station before submitting.');
             return;
         }
 
@@ -448,9 +474,15 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 surveyEndedAt: new Date().toISOString(),
             });
 
+            const clientSubmissionId =
+                typeof globalThis.crypto?.randomUUID === 'function'
+                    ? globalThis.crypto.randomUUID()
+                    : `mobile-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
             const payload = {
                 ...form,
                 gbaWard: wardName,
+                clientSubmissionId,
                 surveyorMobile: digitsOnly(form.surveyorMobile),
                 interviewerMobile: digitsOnly(form.interviewerMobile),
                 interviewerGender: resolveOthersValue(form.interviewerGender, form.interviewerGenderOther),
@@ -476,7 +508,20 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 voterRelType: pickVoterValue(voter, ['rel_type', 'relation_type']) || null,
             };
 
-            await axios.post(`${API_URL}/surveys`, payload, { headers });
+            try {
+                await axios.post(`${API_URL}/surveys`, payload, { headers });
+            } catch (postErr) {
+                if (isLikelyOfflineError(postErr)) {
+                    await enqueueOfflineSubmission(payload, uri);
+                    Alert.alert(
+                        'Saved offline',
+                        'No network — your survey is queued. Open Logs to sync when online.',
+                    );
+                    setSubmitting(false);
+                    return;
+                }
+                throw postErr;
+            }
             Alert.alert('Success', 'Survey Submitted!');
             setMySurveyEntryCount((count) => count === null ? count : count + 1);
             setForm(prev => ({
@@ -549,6 +594,9 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                         Signed in as {profile?.display_name || profile?.username}
                     </Text>
                 </View>
+                <TouchableOpacity style={styles.adminLink} onPress={() => router.push('/logs' as '/login')}>
+                    <Text style={styles.adminLinkText}>Logs</Text>
+                </TouchableOpacity>
                 <TouchableOpacity style={styles.adminLink} onPress={() => router.push('/(tabs)/profile')}>
                     <Text style={styles.adminLinkText}>Account</Text>
                 </TouchableOpacity>
@@ -556,13 +604,91 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
             {!isSurveyStarted ? (
                 <View style={styles.startContainer}>
+                    {(sf.ward ?? true) && (
+                        <CustomDropdown
+                            label="Ward Name / Assembly Name"
+                            placeholder="Select ward"
+                            search
+                            options={wards.map((w) => {
+                                const assemblyRow = assemblies.find((item) => item.assembly_no === w.assembly_no);
+                                const asm =
+                                    assemblyRow?.assembly_name_en?.trim() ||
+                                    (w.assembly_no ? `Assembly ${w.assembly_no}` : '');
+                                return {
+                                    id: w.id,
+                                    label: asm ? `${w.ward_name_en} · ${asm}` : w.ward_name_en,
+                                    subLabel: w.ward_name_local || undefined,
+                                };
+                            })}
+                            value={form.gbaWardId || ''}
+                            onChange={(val) => {
+                                const ward = wards.find((w) => w.id === Number(val));
+                                if (!ward) return;
+                                const assemblyRow = assemblies.find((item) => item.assembly_no === ward.assembly_no);
+                                const assemblyName =
+                                    assemblyRow?.assembly_name_en?.trim() ||
+                                    (ward.assembly_no ? `Assembly ${ward.assembly_no}` : '');
+                                setForm((prev) => ({
+                                    ...prev,
+                                    gbaWard: ward.ward_name_en,
+                                    gbaWardId: ward.id,
+                                    assembly: assemblyName,
+                                    assemblyNo: ward.assembly_no ?? prev.assemblyNo,
+                                    pollingStationName: '',
+                                    pollingStationId: 0,
+                                    pollingStationNumber: '',
+                                }));
+                            }}
+                        />
+                    )}
+                    {(sf.pollingStation ?? true) && !useManualBooth && (
+                        <CustomDropdown
+                            label="Polling Station"
+                            placeholder={form.gbaWardId ? 'Search booth no or name' : 'Select ward first'}
+                            disabled={!form.gbaWardId}
+                            search
+                            options={booths.map((b) => ({
+                                id: b.id,
+                                label: `${b.booth_no} - ${b.booth_add_en || `Booth ${b.booth_no}`}`,
+                                subLabel: b.booth_add_local || undefined,
+                            }))}
+                            value={form.pollingStationId}
+                            onChange={(val) => {
+                                const booth = booths.find((b) => b.id === val);
+                                setForm((prev) => ({
+                                    ...prev,
+                                    pollingStationName: booth?.booth_add_en || '',
+                                    pollingStationId: val as number,
+                                    pollingStationNumber: booth?.booth_no || '',
+                                }));
+                            }}
+                        />
+                    )}
                     <TouchableOpacity style={[styles.startButton, isStarting && { opacity: 0.7 }]} onPress={handleStartSurvey} disabled={isStarting}>
                         {isStarting ? <ActivityIndicator size="large" color="white" /> : <Text style={styles.startText}>Start Survey</Text>}
                     </TouchableOpacity>
                     <View style={styles.entryCountBadge}>
                         <Ionicons name="checkmark-done-outline" size={16} color="#047857" />
-                        <Text style={styles.entryCountText}>Your completed entries: <Text style={styles.entryCountValue}>{mySurveyEntryCount ?? '...'}</Text></Text>
+                        <Text style={styles.entryCountText}>Your completed survey entries: <Text style={styles.entryCountValue}>{mySurveyEntryCount ?? '...'}</Text></Text>
                     </View>
+                    {entrySummaryRows.length > 0 ? (
+                        <View style={styles.summaryTable}>
+                            <View style={styles.summaryHeaderRow}>
+                                <Text style={[styles.summaryHeaderCell, { flex: 0.5 }]}>S.No</Text>
+                                <Text style={[styles.summaryHeaderCell, { flex: 2 }]}>Booth no and Name</Text>
+                                <Text style={[styles.summaryHeaderCell, { flex: 0.7, textAlign: 'right' }]}>Entries</Text>
+                            </View>
+                            {entrySummaryRows.map((row) => (
+                                <View key={`${row.sno}-${row.booth_no}`} style={styles.summaryDataRow}>
+                                    <Text style={[styles.summaryCell, { flex: 0.5 }]}>{row.sno}</Text>
+                                    <Text style={[styles.summaryCell, { flex: 2 }]} numberOfLines={2}>
+                                        {row.booth_no} — {row.booth_name}
+                                    </Text>
+                                    <Text style={[styles.summaryCell, { flex: 0.7, textAlign: 'right' }]}>{row.entries}</Text>
+                                </View>
+                            ))}
+                        </View>
+                    ) : null}
                 </View>
             ) : (
                 <>
@@ -577,7 +703,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                                 placeholder="Assembly name"
                             />
                             <CustomDropdown
-                                label="Ward Name"
+                                label="Ward Name / Assembly Name"
                                 placeholder="Select ward"
                                 search
                                 options={wards.map((w) => ({
@@ -630,7 +756,12 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                                         label="Polling Station"
                                         placeholder={form.gbaWardId ? 'Select Polling Station' : 'Select ward first'}
                                         disabled={!form.gbaWardId}
-                                        options={booths.map(b => ({ id: b.id, label: b.booth_add_en || `Booth ${b.booth_no}`, subLabel: b.booth_add_local || `Booth No: ${b.booth_no}` }))}
+                                        search
+                                        options={booths.map(b => ({
+                                            id: b.id,
+                                            label: `${b.booth_no} - ${b.booth_add_en || `Booth ${b.booth_no}`}`,
+                                            subLabel: b.booth_add_local || undefined,
+                                        }))}
                                         value={form.pollingStationId}
                                         onChange={(val) => {
                                             const booth = booths.find(b => b.id === val);
@@ -852,6 +983,30 @@ const styles = StyleSheet.create({
     entryCountBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14, borderRadius: 20, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 13, paddingVertical: 8 },
     entryCountText: { color: '#047857', fontSize: 12, fontWeight: '700' },
     entryCountValue: { fontSize: 16, fontWeight: '900' },
+    summaryTable: {
+        marginTop: 16,
+        width: '100%',
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        borderRadius: 10,
+        overflow: 'hidden',
+        backgroundColor: '#fff',
+    },
+    summaryHeaderRow: {
+        flexDirection: 'row',
+        backgroundColor: '#eef2ff',
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+    },
+    summaryDataRow: {
+        flexDirection: 'row',
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderTopWidth: 1,
+        borderTopColor: '#f1f5f9',
+    },
+    summaryHeaderCell: { fontSize: 11, fontWeight: '800', color: '#4338ca' },
+    summaryCell: { fontSize: 12, color: '#334155' },
     section: { marginBottom: 20, paddingVertical: 4 },
     sectionPlain: { marginBottom: 16, paddingVertical: 2 },
     sectionTitle: { fontSize: 13, fontWeight: '800', marginBottom: 12, color: '#64748b', letterSpacing: 0.8, textTransform: 'uppercase' },

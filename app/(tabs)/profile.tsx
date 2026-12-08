@@ -87,17 +87,17 @@ export default function AdminProfile() {
         </View>
         <Text style={styles.heroTitle}>{profile?.display_name || username}</Text>
         <Text style={styles.heroSub}>
-          {isResponsesAdmin(profile?.username) ? 'Signed in as admin' : 'Signed in as field surveyor'}
+          {isResponsesAdmin(profile) ? 'Signed in as admin' : 'Signed in as field surveyor'}
         </Text>
       </View>
 
-      {isResponsesAdmin(profile?.username) ? (
+      {isResponsesAdmin(profile) ? (
       <View style={styles.card}>
         <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin')}>
           <Ionicons name="speedometer-outline" size={22} color={L.emeraldDark} />
           <View style={styles.menuTextWrap}>
             <Text style={styles.menuTitle}>PulseSync Admin</Text>
-            <Text style={styles.menuSub}>Insights, field records, survey flow, users and volunteer analysis</Text>
+            <Text style={styles.menuSub}>Insights, records, users, admins and volunteer analysis</Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color="#ccc" />
         </TouchableOpacity>
@@ -125,6 +125,15 @@ export default function AdminProfile() {
           <View style={styles.menuTextWrap}>
             <Text style={styles.menuTitle}>Users</Text>
             <Text style={styles.menuSub}>Field surveyors registered via sign-in</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color="#ccc" />
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin?tab=admins')}>
+          <Ionicons name="shield-outline" size={22} color={L.emeraldDark} />
+          <View style={styles.menuTextWrap}>
+            <Text style={styles.menuTitle}>Manage Admins</Text>
+            <Text style={styles.menuSub}>Dashboard logins, assembly scope, block / unblock</Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color="#ccc" />
         </TouchableOpacity>
