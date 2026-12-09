@@ -2,11 +2,14 @@ import React, { useMemo } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Dropdown } from 'react-native-element-dropdown';
 import { premium } from '../constants/premiumTheme';
+import { matchesBoothDropdownSearch } from '../helpers/boothDisplay';
 
 export interface DropdownOption {
   id: string | number;
   label: string;
   subLabel?: string;
+  /** Extra tokens for booth-no search (merged into dropdown search field). */
+  searchText?: string;
 }
 
 interface CustomDropdownProps {
@@ -17,12 +20,14 @@ interface CustomDropdownProps {
   label?: string;
   disabled?: boolean;
   search?: boolean;
+  searchPlaceholder?: string;
 }
 
 type DropdownRow = {
   label: string;
   value: string;
   subLabel?: string;
+  search?: string;
 };
 
 const LIST_SCROLL = { nestedScrollEnabled: true as const };
@@ -35,6 +40,7 @@ export default function CustomDropdown({
   label,
   disabled,
   search,
+  searchPlaceholder = 'Search…',
 }: CustomDropdownProps) {
   const data = useMemo<DropdownRow[]>(
     () =>
@@ -42,6 +48,7 @@ export default function CustomDropdown({
         label: opt.label,
         value: String(opt.id),
         subLabel: opt.subLabel,
+        search: [opt.label, opt.subLabel, opt.searchText].filter(Boolean).join(' '),
       })),
     [options]
   );
@@ -60,10 +67,12 @@ export default function CustomDropdown({
         placeholder={placeholder}
         disable={disabled}
         search={enableSearch}
-        searchPlaceholder="Search..."
-        searchPlaceholderTextColor={premium.textLight}
-        autoScroll={false}
-        onChange={(item) => {
+        searchField="search"
+        searchQuery={(keyword, labelValue) =>
+          matchesBoothDropdownSearch(String(labelValue ?? ''), keyword)
+        }
+        searchPlaceholder={searchPlaceholder}
+        onChange={(item: DropdownRow) => {
           const match = options.find((opt) => String(opt.id) === String(item.value));
           onChange(match?.id ?? item.value);
         }}

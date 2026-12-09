@@ -17,9 +17,20 @@ const TABS: { id: AdminTab; label: string; icon: keyof typeof Ionicons.glyphMap 
 type Props = {
   active: AdminTab;
   onChange: (tab: AdminTab) => void;
+  visibleTabs?: AdminTab[];
 };
 
-export default function AdminTabBar({ active, onChange }: Props) {
+import { visibleAdminTabs } from '../../helpers/adminMenu';
+import type { SurveyorProfile } from '../../helpers/surveyorSession';
+
+export function tabsForAdminProfile(supervisorView: boolean, profile?: SurveyorProfile | null): AdminTab[] {
+  if (profile) return visibleAdminTabs(profile);
+  if (supervisorView) return ['list', 'volunteer-analysis'];
+  return TABS.map((t) => t.id);
+}
+
+export default function AdminTabBar({ active, onChange, visibleTabs }: Props) {
+  const tabs = TABS.filter((t) => (visibleTabs ? visibleTabs.includes(t.id) : true));
   return (
     <View style={styles.wrap}>
       <ScrollView
@@ -27,7 +38,7 @@ export default function AdminTabBar({ active, onChange }: Props) {
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.row}
       >
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const selected = active === tab.id;
           return (
             <TouchableOpacity

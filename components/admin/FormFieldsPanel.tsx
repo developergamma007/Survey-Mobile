@@ -26,6 +26,7 @@ import {
 import type { SurveyorProfile } from '../../helpers/surveyorSession';
 import {
   filterAssembliesForAdmin,
+  filterWardsForAdmin,
   isAssemblyScopedAdmin,
   lockedAssemblyNo,
 } from '../../helpers/adminAssemblyScope';
@@ -50,7 +51,7 @@ function CheckboxRow({
 export default function FormFieldsPanel({ adminProfile }: { adminProfile?: SurveyorProfile | null }) {
   const [config, setConfig] = useState<SurveyFieldConfig>(DEFAULT_SURVEY_FIELD_CONFIG);
   const [assemblies, setAssemblies] = useState<Array<{ assembly_no: number; assembly_name_en: string | null }>>([]);
-  const [wards, setWards] = useState<Array<{ id: number; ward_name_en: string }>>([]);
+  const [wards, setWards] = useState<Array<{ id: number; ward_name_en: string; assembly_no?: number | null }>>([]);
   const [assemblyNo, setAssemblyNo] = useState<string>('');
   const [wardId, setWardId] = useState<string>('');
   const [loading, setLoading] = useState(true);
@@ -84,9 +85,12 @@ export default function FormFieldsPanel({ adminProfile }: { adminProfile?: Surve
     }
     axios
       .get(`${API_URL}/api/wards`, { params: { assembly_no: Number(assemblyNo) } })
-      .then((res) => setWards(Array.isArray(res.data) ? res.data : []))
+      .then((res) => {
+        const rows = Array.isArray(res.data) ? res.data : [];
+        setWards(filterWardsForAdmin(rows, adminProfile));
+      })
       .catch(() => setWards([]));
-  }, [assemblyNo]);
+  }, [assemblyNo, adminProfile]);
 
   useEffect(() => {
     (async () => {

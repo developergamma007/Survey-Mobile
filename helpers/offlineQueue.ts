@@ -14,6 +14,7 @@ export type OfflineQueueItem = {
 };
 
 const QUEUE_FILE = `${FileSystem.documentDirectory}pulse_sync_offline_queue.json`;
+const AUDIO_DIR = `${FileSystem.documentDirectory}offline_audio/`;
 
 function newClientSubmissionId(): string {
   const g = globalThis as { crypto?: { randomUUID?: () => string } };
@@ -37,22 +38,45 @@ async function writeRaw(items: OfflineQueueItem[]): Promise<void> {
   await FileSystem.writeAsStringAsync(QUEUE_FILE, JSON.stringify(items));
 }
 
+async function persistAudioForQueue(sourceUri: string | null, itemId: string): Promise<string | null> {
+  if (!sourceUri) return null;
+  try {
+    const info = await FileSystem.getInfoAsync(sourceUri);
+    if (!info.exists) return null;
+    await FileSystem.makeDirectoryAsync(AUDIO_DIR, { intermediates: true }).catch(() => {});
+    const dest = `${AUDIO_DIR}${itemId}.m4a`;
+    await FileSystem.copyAsync({ from: sourceUri, to: dest });
+    return dest;
+  } catch {
+    return sourceUri;
+  }
+}
+
 export async function listOfflineQueueItems(): Promise<OfflineQueueItem[]> {
   const items = await readRaw();
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/** Queue full survey payload; copies recording into app storage for later sync. */
 export async function enqueueOfflineSubmission(
   payload: Record<string, unknown>,
   audioUri: string | null,
 ): Promise<OfflineQueueItem> {
-  const clientSubmissionId = newClientSubmissionId();
+  const clientSubmissionId =
+    (typeof payload.clientSubmissionId === 'string' && payload.clientSubmissionId.trim()) ||
+    newClientSubmissionId();
+  const itemId = clientSubmissionId;
+  const persistedAudio = await persistAudioForQueue(audioUri, itemId);
+  const cleanPayload: Record<string, unknown> = { ...payload, clientSubmissionId };
+  delete cleanPayload.audioKey;
+  delete cleanPayload.audio_base64;
+
   const item: OfflineQueueItem = {
-    id: clientSubmissionId,
+    id: itemId,
     clientSubmissionId,
     createdAt: new Date().toISOString(),
-    payload: { ...payload, clientSubmissionId },
-    audioUri,
+    payload: cleanPayload,
+    audioUri: persistedAudio,
     status: 'pending',
   };
   const items = await readRaw();
@@ -61,8 +85,8 @@ export async function enqueueOfflineSubmission(
   return item;
 }
 
-export async function processOfflineQueue(token: string | null): Promise<{ synced: number; failed: number }> {
-  if (!token) return { synced: 0, failed: 0 };
+export async function processOfflineQueue(token: string | null): Promise<{ synced: number; failed: number; pending: number }> {
+  if (!token) return { synced: 0, failed: 0, pending: 0 };
   const items = await readRaw();
   let synced = 0;
   let failed = 0;
@@ -76,15 +100,29 @@ export async function processOfflineQueue(token: string | null): Promise<{ synce
         clientSubmissionId: item.clientSubmissionId,
       };
       if (item.audioUri && !payload.audioKey && !payload.audio_base64) {
+        const info = await FileSystem.getInfoAsync(item.audioUri);
+        if (!info.exists) {
+          item.lastError = 'Recording file missing on device';
+          item.status = 'failed';
+          failed += 1;
+          continue;
+        }
         const audioUpload = await uploadSurveyAudio(item.audioUri, token);
         payload.audioKey = audioUpload.audioKey ?? null;
         payload.audio_base64 = audioUpload.audio_base64 ?? null;
       }
-      await axios.post(`${API_URL}/surveys`, payload, { headers });
+      await axios.post(`${API_URL}/surveys`, payload, { headers, timeout: 120_000 });
       item.status = 'synced';
       item.lastError = undefined;
       synced += 1;
+      if (item.audioUri?.startsWith(AUDIO_DIR)) {
+        await FileSystem.deleteAsync(item.audioUri, { idempotent: true }).catch(() => {});
+      }
     } catch (error: unknown) {
+      if (isLikelyOfflineError(error)) {
+        item.lastError = 'Waiting for network';
+        continue;
+      }
       if (axios.isAxiosError(error) && error.response?.status && error.response.status < 500) {
         item.status = 'failed';
         item.lastError =
@@ -98,10 +136,29 @@ export async function processOfflineQueue(token: string | null): Promise<{ synce
     }
   }
 
-  await writeRaw(items.filter((row) => row.status !== 'synced'));
-  return { synced, failed };
+  const remaining = items.filter((row) => row.status !== 'synced');
+  await writeRaw(remaining);
+  const pending = remaining.filter((r) => r.status === 'pending').length;
+  return { synced, failed, pending };
 }
 
 export function isLikelyOfflineError(error: unknown): boolean {
-  return axios.isAxiosError(error) && !error.response;
+  if (axios.isAxiosError(error)) {
+    if (!error.response) return true;
+    if (error.code === 'ECONNABORTED' || error.code === 'ERR_NETWORK') return true;
+    return false;
+  }
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    if (
+      msg.includes('network error') ||
+      msg.includes('network request failed') ||
+      msg.includes('timeout') ||
+      msg.includes('internet') ||
+      msg.includes('offline')
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

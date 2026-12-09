@@ -15,9 +15,9 @@ import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import { clearCachedProfile, fetchSurveyorProfile, saveCachedProfile } from '../../helpers/surveyorSession';
 import { isAssemblyScopedAdmin, lockedAssemblyLabel } from '../../helpers/adminAssemblyScope';
-import { isResponsesAdmin } from '../../helpers/adminUsers';
+import { isFieldSupervisor, isResponsesAdmin } from '../../helpers/adminUsers';
 import { fetchAllSurveyResponsesForAnalytics } from '../../helpers/responsesApi';
-import AdminTabBar, { type AdminTab } from '../../components/admin/AdminTabBar';
+import AdminTabBar, { tabsForAdminProfile, type AdminTab } from '../../components/admin/AdminTabBar';
 import InsightsPanel from '../../components/admin/InsightsPanel';
 import FieldRecordsPanel from '../../components/admin/FieldRecordsPanel';
 import SurveyFlowPanel from '../../components/admin/SurveyFlowPanel';
@@ -30,6 +30,7 @@ import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 const VALID_TABS = new Set<AdminTab>(['insights', 'list', 'questions', 'fields', 'users', 'admins', 'volunteer-analysis']);
 
 const TABS_NEEDING_FULL_RESPONSES: AdminTab[] = ['insights', 'volunteer-analysis'];
+const FIELD_SUPERVISOR_TABS = new Set<AdminTab>(['list', 'volunteer-analysis']);
 
 function parseTab(value: string | string[] | undefined): AdminTab {
   const raw = Array.isArray(value) ? value[0] : value;
@@ -50,6 +51,17 @@ export default function AdminDashboard() {
   useEffect(() => {
     setActiveTab(parseTab(params.tab));
   }, [params.tab]);
+
+  const supervisorView = isFieldSupervisor(adminProfile);
+  const visibleTabs = tabsForAdminProfile(supervisorView, adminProfile);
+
+  useEffect(() => {
+    if (!supervisorView) return;
+    if (!FIELD_SUPERVISOR_TABS.has(activeTab)) {
+      setActiveTab('list');
+      router.setParams({ tab: 'list' });
+    }
+  }, [supervisorView, activeTab, router]);
 
   const initAuth = useCallback(async () => {
     setLoading(true);
@@ -146,7 +158,7 @@ export default function AdminDashboard() {
           </TouchableOpacity>
         </View>
 
-        <AdminTabBar active={activeTab} onChange={changeTab} />
+        <AdminTabBar active={activeTab} onChange={changeTab} visibleTabs={visibleTabs} />
         {isAssemblyScopedAdmin(adminProfile) ? (
           <View style={styles.scopeBanner}>
             <Text style={styles.scopeBannerText}>
@@ -173,7 +185,7 @@ export default function AdminDashboard() {
           </View>
         ) : (
           <>
-            {activeTab === 'insights' &&
+            {activeTab === 'insights' && !supervisorView &&
               (responsesLoading && responses.length === 0 ? (
                 <View style={styles.contentLoader}>
                   <ActivityIndicator size="large" color={premium.login.emeraldDark} />
@@ -183,10 +195,10 @@ export default function AdminDashboard() {
                 <InsightsPanel data={responses} />
               ))}
             {activeTab === 'list' && <FieldRecordsPanel adminProfile={adminProfile} />}
-            {activeTab === 'questions' && <SurveyFlowPanel />}
-            {activeTab === 'fields' && <FormFieldsPanel adminProfile={adminProfile} />}
-            {activeTab === 'users' && <UsersPanel />}
-            {activeTab === 'admins' && <AdminsPanel adminProfile={adminProfile} />}
+            {activeTab === 'questions' && !supervisorView ? <SurveyFlowPanel adminProfile={adminProfile} /> : null}
+            {activeTab === 'fields' && !supervisorView ? <FormFieldsPanel adminProfile={adminProfile} /> : null}
+            {activeTab === 'users' && !supervisorView ? <UsersPanel /> : null}
+            {activeTab === 'admins' && !supervisorView ? <AdminsPanel adminProfile={adminProfile} /> : null}
             {activeTab === 'volunteer-analysis' &&
               (responsesLoading && responses.length === 0 ? (
                 <View style={styles.contentLoader}>

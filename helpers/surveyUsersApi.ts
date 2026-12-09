@@ -35,3 +35,23 @@ export async function fetchSurveyUsersPage(
   });
   return res.data as PaginatedSurveyUsers;
 }
+
+export async function patchSurveyUser(
+  token: string,
+  userId: number,
+  body: { disabled: boolean },
+): Promise<void> {
+  const res = await axios.patch(`${API_URL}/api/survey-users/${userId}`, body, {
+    headers: { Authorization: `Bearer ${token}` },
+    validateStatus: () => true,
+  });
+  if (res.status !== 200) throw new Error('Failed to update user');
+}
+
+export async function deleteSurveyUser(token: string, userId: number): Promise<void> {
+  const res = await axios.delete(`${API_URL}/api/survey-users/${userId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    validateStatus: () => true,
+  });
+  if (res.status !== 200) throw new Error('Failed to delete user');
+}

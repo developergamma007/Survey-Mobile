@@ -17,10 +17,14 @@ import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import { parseQuestionConfig, serializeChoiceQuestion } from '../../helpers/surveyText';
+import type { SurveyorProfile } from '../../helpers/surveyorSession';
+import { filterWardsForAdmin } from '../../helpers/adminAssemblyScope';
+import * as SecureStore from 'expo-secure-store';
 
 interface Ward {
   id: number;
   ward_name_en: string;
+  assembly_no?: number | null;
 }
 
 interface Question {
@@ -28,8 +32,9 @@ interface Question {
   options: string[];
 }
 
-export default function SurveyFlowPanel() {
+export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: SurveyorProfile | null }) {
   const [wards, setWards] = useState<Ward[]>([]);
+  const [boothImporting, setBoothImporting] = useState(false);
   const [selectedWard, setSelectedWard] = useState<Ward | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [newWardName, setNewWardName] = useState('');
@@ -88,6 +93,51 @@ export default function SurveyFlowPanel() {
     }
   };
 
+  const scopedWards = filterWardsForAdmin(wards, adminProfile);
+
+  const importBoothsExcel = async () => {
+    if (!selectedWard) return;
+    try {
+      const DocumentPicker = await import('expo-document-picker');
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: [
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'application/vnd.ms-excel',
+        ],
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]?.uri) return;
+      setBoothImporting(true);
+      const token = await SecureStore.getItemAsync('token');
+      if (!token) throw new Error('Not signed in');
+      const FormDataCtor = (global as typeof globalThis & { FormData: typeof FormData }).FormData;
+      const form = new FormDataCtor();
+      form.append('file', {
+        uri: picked.assets[0].uri,
+        name: picked.assets[0].name || 'booths.xlsx',
+        type: picked.assets[0].mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      } as unknown as Blob);
+      await axios.post(
+        `${API_URL}/api/wards/${selectedWard.id}/booths/import?mode=replace`,
+        form,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'multipart/form-data',
+          },
+        },
+      );
+      Alert.alert('Booth import', 'Booths imported successfully.');
+    } catch (e: unknown) {
+      const message = axios.isAxiosError(e)
+        ? String(e.response?.data?.detail || 'Import failed')
+        : 'Import failed';
+      Alert.alert('Booth import', message);
+    } finally {
+      setBoothImporting(false);
+    }
+  };
+
   const saveQuestions = async () => {
     if (!selectedWard) return;
     setSaving(true);
@@ -125,7 +175,7 @@ export default function SurveyFlowPanel() {
         {!selectedWard ? (
           <>
             <View style={styles.addCard}>
-              <Text style={styles.sectionTitle}>Add New Ward</Text>
+              <Text style={styles.sectionTitle}>Add New Ward Inside Selected Assembly</Text>
               <TextInput
                 style={styles.input}
                 placeholder="Ward Name (e.g. KR Puram)"
@@ -139,7 +189,7 @@ export default function SurveyFlowPanel() {
             </View>
 
             <Text style={styles.sectionTitle}>Select Ward to Manage Questions</Text>
-            {wards.map((ward) => (
+            {scopedWards.map((ward) => (
               <TouchableOpacity
                 key={ward.id}
                 style={styles.wardCard}
@@ -160,6 +210,22 @@ export default function SurveyFlowPanel() {
               <Text style={styles.backBtnText}>Back to Wards</Text>
             </TouchableOpacity>
             <Text style={styles.wardHighlight}>{selectedWard.ward_name_en}</Text>
+
+            <View style={styles.boothCard}>
+              <Text style={styles.sectionTitle}>Import booths (Excel)</Text>
+              <Text style={styles.boothHint}>Column A: PART NO, column B: BOOTH_NAME (.xlsx)</Text>
+              <TouchableOpacity
+                style={[styles.primaryBtn, boothImporting && styles.saveBtnDisabled]}
+                onPress={() => void importBoothsExcel()}
+                disabled={boothImporting}
+              >
+                {boothImporting ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.primaryBtnText}>Choose Excel file</Text>
+                )}
+              </TouchableOpacity>
+            </View>
 
             {questions.map((q, qIndex) => (
               <View key={qIndex} style={styles.questionCard}>
@@ -259,6 +325,15 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   sectionTitle: { fontSize: 15, fontWeight: '800', color: premium.text, marginBottom: 10 },
+  boothCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: premium.radius.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 14,
+    marginBottom: 16,
+  },
+  boothHint: { fontSize: 12, color: premium.textMuted, marginBottom: 10, lineHeight: 18 },
   input: {
     borderWidth: 1,
     borderColor: premium.border,

@@ -9,6 +9,7 @@ import {
   Pressable,
   Alert,
   Linking,
+  TextInput,
 } from 'react-native';
 import axios from 'axios';
 import * as WebBrowser from 'expo-web-browser';
@@ -17,7 +18,19 @@ import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import WardFilterSelect from './WardFilterSelect';
-import { canViewFieldRecordAudio } from '../../helpers/adminUsers';
+import ColumnFilterModal from './ColumnFilterModal';
+import {
+  canExportFieldRecords,
+  canMutateFieldRecords,
+  canViewFieldRecordAudio,
+} from '../../helpers/adminUsers';
+import { filterWardsForAdmin } from '../../helpers/adminAssemblyScope';
+import {
+  audioCaptureStatusText,
+  isFieldSupervisorProfile,
+  supervisorCellText,
+} from '../../helpers/fieldRecordDisplay';
+import { countActiveColumnFilters, type ColumnFiltersState } from '../../helpers/columnFilters';
 import FieldRecordAudioPlayer from '../FieldRecordAudioPlayer';
 import {
   BASE_RECORD_COLUMNS,
@@ -35,14 +48,12 @@ import {
   FIELD_RECORDS_UNASSIGNED_WARD,
   isFieldRecordsRealWard,
 } from '../../helpers/fieldRecordsFilter';
-import {
-  fetchAllSurveyResponsesForExport,
-  fetchSurveyResponsesPage,
-} from '../../helpers/responsesApi';
+import { fetchSurveyResponsesPage } from '../../helpers/responsesApi';
 import TablePagination from './TablePagination';
 import * as SecureStore from 'expo-secure-store';
 
-type Ward = { id: number; ward_name_en: string };
+type Ward = { id: number; ward_name_en: string; assembly_no?: number | null };
+type ReviewFilter = 'all' | 'approved' | 'rejected' | 'pending';
 type WardQuestion = { id: number; text: string; options: string };
 
 const ALL_WARDS = '';
@@ -64,9 +75,17 @@ type Props = {
 const DEFAULT_PAGE_SIZE = 50;
 
 export default function FieldRecordsPanel({ adminProfile }: Props) {
-  const showAudio = canViewFieldRecordAudio(adminProfile);
+  const supervisorMode = isFieldSupervisorProfile(adminProfile);
+  const audioPlayerMode = canViewFieldRecordAudio(adminProfile);
+  const canExport = canExportFieldRecords(adminProfile);
+  const canMutate = canMutateFieldRecords(adminProfile);
   const [wards, setWards] = useState<Ward[]>([]);
   const [selectedWard, setSelectedWard] = useState<string>(ALL_WARDS);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all');
+  const [durMin, setDurMin] = useState('');
+  const [durMax, setDurMax] = useState('');
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>({});
+  const [filterColumn, setFilterColumn] = useState<RecordColumn | null>(null);
   const [wardQuestions, setWardQuestions] = useState<WardQuestion[]>([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -100,6 +119,10 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
       }
       const page = await fetchSurveyResponsesPage(token, {
         selectedWard,
+        reviewStatus: reviewFilter,
+        durMin,
+        durMax,
+        columnFilters,
         limit: DEFAULT_PAGE_SIZE,
         offset,
       });
@@ -113,7 +136,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [selectedWard, offset]);
+  }, [selectedWard, offset, reviewFilter, durMin, durMax, columnFilters]);
 
   useEffect(() => {
     void loadPage();
@@ -121,7 +144,14 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
 
   useEffect(() => {
     setOffset(0);
-  }, [selectedWard]);
+  }, [selectedWard, reviewFilter, durMin, durMax, columnFilters]);
+
+  const scopedWards = useMemo(
+    () => filterWardsForAdmin(wards, adminProfile),
+    [wards, adminProfile],
+  );
+
+  const activeFilterCount = countActiveColumnFilters(columnFilters);
 
   useEffect(() => {
     if (!isFieldRecordsRealWard(selectedWard)) {
@@ -149,18 +179,55 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     });
   }, [selectedWard, wardQuestions]);
 
-  const baseColumns = useMemo(
-    () =>
-      showAudio
-        ? BASE_RECORD_COLUMNS
-        : BASE_RECORD_COLUMNS.filter((col) => col.key !== 'audio'),
-    [showAudio],
-  );
+  const baseColumns = useMemo(() => BASE_RECORD_COLUMNS, []);
 
   const visibleColumns = useMemo(
     () => [...baseColumns, ...dynamicColumns],
     [baseColumns, dynamicColumns],
   );
+
+  const patchReview = async (id: number, review_status: string) => {
+    const token = await SecureStore.getItemAsync('token');
+    if (!token) return;
+    try {
+      await axios.patch(
+        `${API_URL}/api/responses/${id}/review`,
+        { review_status },
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      setResponses((rows) => rows.map((row) => (row.id === id ? { ...row, review_status } : row)));
+    } catch {
+      Alert.alert('Review', 'Could not update review status.');
+    }
+  };
+
+  const deleteRecord = (id: number) => {
+    Alert.alert('Delete record', 'Remove this submission permanently?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          const token = await SecureStore.getItemAsync('token');
+          if (!token) return;
+          try {
+            await axios.delete(`${API_URL}/api/responses`, {
+              headers: { Authorization: `Bearer ${token}` },
+              data: { ids: [id] },
+            });
+            await loadPage();
+          } catch {
+            Alert.alert('Delete', 'Could not delete record.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const cellDisplayValue = (item: SurveyResponseRow, col: RecordColumn): string => {
+    if (supervisorMode) return supervisorCellText(item, col);
+    return getRecordCellValue(item, col.key, col.legacyKeys);
+  };
 
   const handleExport = async () => {
     if (total === 0) {
@@ -171,7 +238,15 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     try {
       const token = await SecureStore.getItemAsync('token');
       if (!token) return;
-      const allRows = await fetchAllSurveyResponsesForExport(token, selectedWard);
+      const page = await fetchSurveyResponsesPage(token, {
+        selectedWard,
+        reviewStatus: reviewFilter,
+        durMin,
+        durMax,
+        columnFilters,
+        all: true,
+      });
+      const allRows = page.items;
       const slug =
         selectedWard === FIELD_RECORDS_UNASSIGNED_ASSEMBLY
           ? 'unassigned-assembly'
@@ -249,9 +324,34 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
           </View>
         </View>
 
-        {showAudio ? (
-          <View style={styles.audioRow}>
+        <View style={styles.audioRow}>
+          {audioPlayerMode && !supervisorMode ? (
             <FieldRecordAudioPlayer surveyId={item.id} hasAudio={audio} />
+          ) : (
+            <Text
+              style={[
+                styles.audioStatusText,
+                audio ? styles.audioCaptured : styles.audioMissing,
+              ]}
+            >
+              {audioCaptureStatusText(item)}
+            </Text>
+          )}
+        </View>
+        {canMutate ? (
+          <View style={styles.reviewRow}>
+            <Text style={styles.reviewLabel}>
+              Review: {(item.review_status || 'pending').toUpperCase()}
+            </Text>
+            <TouchableOpacity onPress={() => void patchReview(item.id, 'approved')}>
+              <Text style={styles.reviewApprove}>Approve</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => void patchReview(item.id, 'rejected')}>
+              <Text style={styles.reviewReject}>Reject</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => deleteRecord(item.id)}>
+              <Text style={styles.reviewDelete}>Delete</Text>
+            </TouchableOpacity>
           </View>
         ) : null}
         <TouchableOpacity
@@ -267,8 +367,19 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
         {isExpanded && (
           <View style={styles.details}>
             {visibleColumns.map((col) => {
-              if (col.key === 'audio' || col.key === 'geotag') return null;
-              const value = getRecordCellValue(item, col.key, col.legacyKeys);
+              if (col.key === 'geotag') return null;
+              if (col.key === 'audio' && supervisorMode) {
+                return (
+                  <FieldRow key={col.key} label={col.label} value={audioCaptureStatusText(item)} />
+                );
+              }
+              if (col.key === 'audio' && !audioPlayerMode) {
+                return (
+                  <FieldRow key={col.key} label={col.label} value={audioCaptureStatusText(item)} />
+                );
+              }
+              if (col.key === 'audio') return null;
+              const value = cellDisplayValue(item, col);
               return <FieldRow key={col.key} label={col.label} value={value} />;
             })}
           </View>
@@ -281,29 +392,88 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     <View style={styles.toolbar}>
       <View style={styles.toolbarRow}>
         <WardFilterSelect
-          wards={wards}
+          wards={scopedWards}
           value={selectedWard}
           onChange={setSelectedWard}
           unassignedAssemblyCount={unassignedAssemblyCount}
           unassignedWardCount={unassignedWardCount}
         />
-        <View style={styles.exportCol}>
-          <View style={styles.exportLabelSpacer} />
+        {canExport ? (
+          <View style={styles.exportCol}>
+            <View style={styles.exportLabelSpacer} />
+            <TouchableOpacity
+              style={[styles.exportBtn, exporting && styles.exportBtnDisabled]}
+              onPress={() => void handleExport()}
+              disabled={exporting}
+            >
+              {exporting ? (
+                <ActivityIndicator size="small" color="#4338CA" />
+              ) : (
+                <>
+                  <Ionicons name="download-outline" size={16} color="#4338CA" />
+                  <Text style={styles.exportBtnText}>Export</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        ) : null}
+      </View>
+      <View style={styles.filterRow}>
+        <Text style={styles.filterRowLabel}>Duration (sec)</Text>
+        <TextInput
+          style={styles.durInput}
+          value={durMin}
+          onChangeText={setDurMin}
+          placeholder="min"
+          placeholderTextColor="#94A3B8"
+          keyboardType="decimal-pad"
+        />
+        <Text style={styles.durDash}>–</Text>
+        <TextInput
+          style={styles.durInput}
+          value={durMax}
+          onChangeText={setDurMax}
+          placeholder="max"
+          placeholderTextColor="#94A3B8"
+          keyboardType="decimal-pad"
+        />
+      </View>
+      <View style={styles.filterRow}>
+        <Text style={styles.filterRowLabel}>Review</Text>
+        {(['all', 'approved', 'rejected', 'pending'] as ReviewFilter[]).map((value) => (
           <TouchableOpacity
-            style={[styles.exportBtn, exporting && styles.exportBtnDisabled]}
-            onPress={handleExport}
-            disabled={exporting}
+            key={value}
+            style={[styles.reviewChip, reviewFilter === value && styles.reviewChipActive]}
+            onPress={() => setReviewFilter(value)}
           >
-            {exporting ? (
-              <ActivityIndicator size="small" color="#4338CA" />
-            ) : (
-              <>
-                <Ionicons name="download-outline" size={16} color="#4338CA" />
-                <Text style={styles.exportBtnText}>Export</Text>
-              </>
-            )}
+            <Text style={[styles.reviewChipText, reviewFilter === value && styles.reviewChipTextActive]}>
+              {value}
+            </Text>
           </TouchableOpacity>
-        </View>
+        ))}
+        <TouchableOpacity
+          style={styles.columnFilterBtn}
+          onPress={() => {
+            Alert.alert(
+              'Column filter',
+              'Choose a column',
+              [
+                ...visibleColumns.map((col) => ({
+                  text: `${col.label}${columnFilters[col.key]?.length ? ` (${columnFilters[col.key]!.length})` : ''}`,
+                  onPress: () => setFilterColumn(col),
+                })),
+                { text: 'Cancel', style: 'cancel' },
+              ],
+            );
+          }}
+        >
+          <Text style={styles.columnFilterBtnText}>Column filters</Text>
+        </TouchableOpacity>
+        {activeFilterCount > 0 ? (
+          <TouchableOpacity onPress={() => setColumnFilters({})} style={styles.clearFilters}>
+            <Text style={styles.clearFiltersText}>Clear ({activeFilterCount})</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
       <View style={styles.countBadge}>
         <Text style={styles.countBadgeText}>{total} matching · {scopedTotal} total</Text>
@@ -323,6 +493,28 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
 
   return (
     <View style={styles.container}>
+      {filterColumn ? (
+        <ColumnFilterModal
+          visible={Boolean(filterColumn)}
+          columnKey={filterColumn.key}
+          columnLabel={filterColumn.label}
+          selected={columnFilters[filterColumn.key] ?? []}
+          onClose={() => setFilterColumn(null)}
+          onApply={(values) =>
+            setColumnFilters((prev) => {
+              const next = { ...prev };
+              if (values.length) next[filterColumn.key] = values;
+              else delete next[filterColumn.key];
+              return next;
+            })
+          }
+          selectedWard={selectedWard}
+          reviewStatus={reviewFilter}
+          durMin={durMin}
+          durMax={durMax}
+          columnFilters={columnFilters}
+        />
+      ) : null}
       {toolbar}
       {loading && responses.length === 0 ? (
         <View style={styles.contentLoader}>
@@ -421,6 +613,62 @@ const styles = StyleSheet.create({
   },
   cardTop: { flexDirection: 'row', gap: 10 },
   audioRow: { marginTop: 10 },
+  audioStatusText: { fontSize: 13, fontWeight: '800' },
+  audioCaptured: { color: '#047857' },
+  audioMissing: { color: '#DC2626' },
+  reviewRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  reviewLabel: { fontSize: 11, fontWeight: '700', color: premium.textMuted },
+  reviewApprove: { fontSize: 11, fontWeight: '800', color: '#047857' },
+  reviewReject: { fontSize: 11, fontWeight: '800', color: '#B91C1C' },
+  reviewDelete: { fontSize: 11, fontWeight: '800', color: '#64748B' },
+  filterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: SCREEN_PADDING,
+    paddingBottom: 8,
+  },
+  filterRowLabel: { fontSize: 10, fontWeight: '800', color: '#64748B', marginRight: 4 },
+  reviewChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#fff',
+  },
+  reviewChipActive: { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' },
+  reviewChipText: { fontSize: 10, fontWeight: '700', color: '#64748B', textTransform: 'capitalize' },
+  reviewChipTextActive: { color: '#4338CA' },
+  columnFilterBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  columnFilterBtnText: { fontSize: 10, fontWeight: '800', color: '#4338CA' },
+  clearFilters: { paddingHorizontal: 8, paddingVertical: 6 },
+  clearFiltersText: { fontSize: 10, fontWeight: '800', color: '#DC2626' },
+  durInput: {
+    width: 56,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    fontSize: 12,
+    backgroundColor: '#fff',
+  },
+  durDash: { color: '#64748B', fontWeight: '700' },
   cardTitleBlock: { flex: 1, minWidth: 0 },
   idRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
   recordId: { fontSize: 12, fontWeight: '800', color: '#4338CA' },

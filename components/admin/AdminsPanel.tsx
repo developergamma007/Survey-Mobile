@@ -33,6 +33,8 @@ type SurveyAdminRow = {
   disabled: boolean;
   assembly_no: number | null;
   assembly_name: string | null;
+  assembly_nos?: number[];
+  admin_role?: string;
   is_protected: boolean;
 };
 
@@ -70,12 +72,14 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
   const [contextAssembly, setContextAssembly] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>('latest');
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingAdmin, setEditingAdmin] = useState<SurveyAdminRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [mobile, setMobile] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [formAssembly, setFormAssembly] = useState('');
+  const [assemblyNos, setAssemblyNos] = useState<number[]>([]);
+  const [adminRole, setAdminRole] = useState<'assembly_admin' | 'field_supervisor'>('assembly_admin');
   const [actionId, setActionId] = useState<number | null>(null);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -156,8 +160,29 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
   }, [adminProfile]);
 
   useEffect(() => {
-    if (modalOpen) setFormAssembly(contextAssembly);
-  }, [modalOpen, contextAssembly]);
+    if (!modalOpen) return;
+    if (editingAdmin) {
+      setDisplayName(editingAdmin.display_name);
+      setMobile(editingAdmin.mobile || '');
+      setUsername(editingAdmin.username);
+      setPassword('');
+      const nos =
+        editingAdmin.assembly_nos?.length
+          ? [...editingAdmin.assembly_nos]
+          : editingAdmin.assembly_no != null
+            ? [editingAdmin.assembly_no]
+            : [];
+      setAssemblyNos(nos);
+      setAdminRole(editingAdmin.admin_role === 'field_supervisor' ? 'field_supervisor' : 'assembly_admin');
+    } else {
+      setDisplayName('');
+      setMobile('');
+      setUsername('');
+      setPassword('');
+      setAssemblyNos(contextAssembly ? [Number(contextAssembly)] : []);
+      setAdminRole('assembly_admin');
+    }
+  }, [modalOpen, editingAdmin, contextAssembly]);
 
   const stats = useMemo(
     () => ({
@@ -168,37 +193,50 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
     [statsRows]
   );
 
-  const createAdmin = async () => {
+  const saveAdmin = async () => {
     setSaving(true);
+    const isEdit = editingAdmin != null && editingAdmin.id > 0;
     try {
       const token = await SecureStore.getItemAsync('token');
       if (!token) throw new Error('Not signed in');
-      await axios.post(
-        `${API_URL}/api/survey-admins`,
-        {
-          display_name: displayName.trim(),
-          mobile: mobile.trim(),
-          username: username.trim().toLowerCase(),
-          password,
-          assembly_no: formAssembly ? Number(formAssembly) : null,
-        },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      setDisplayName('');
-      setMobile('');
-      setUsername('');
-      setPassword('');
+      const payload: Record<string, unknown> = {
+        display_name: displayName.trim(),
+        mobile: mobile.trim(),
+        username: username.trim().toLowerCase(),
+        assembly_nos: assemblyNos,
+        admin_role: adminRole,
+      };
+      if (isEdit) {
+        if (password.trim()) payload.password = password;
+        await axios.patch(`${API_URL}/api/survey-admins/${editingAdmin!.id}`, payload, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } else {
+        payload.password = password;
+        await axios.post(`${API_URL}/api/survey-admins`, payload, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
       setModalOpen(false);
+      setEditingAdmin(null);
       await loadAdmins();
       await loadStats();
     } catch (e: unknown) {
       const message = axios.isAxiosError(e)
-        ? String(e.response?.data?.detail || 'Could not create admin')
-        : 'Could not create admin';
-      Alert.alert('Add admin', message);
+        ? String(e.response?.data?.detail || (isEdit ? 'Could not update admin' : 'Could not create admin'))
+        : isEdit
+          ? 'Could not update admin'
+          : 'Could not create admin';
+      Alert.alert(isEdit ? 'Edit admin' : 'Add admin', message);
     } finally {
       setSaving(false);
     }
+  };
+
+  const toggleAssemblyNo = (asmNo: number) => {
+    setAssemblyNos((prev) =>
+      prev.includes(asmNo) ? prev.filter((n) => n !== asmNo) : [...prev, asmNo],
+    );
   };
 
   const toggleBlocked = async (row: SurveyAdminRow) => {
@@ -265,7 +303,13 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
             );
           })}
         </ScrollView>
-        <TouchableOpacity style={styles.addBtn} onPress={() => setModalOpen(true)}>
+        <TouchableOpacity
+          style={styles.addBtn}
+          onPress={() => {
+            setEditingAdmin(null);
+            setModalOpen(true);
+          }}
+        >
           <Ionicons name="add" size={16} color="#fff" />
           <Text style={styles.addBtnText}>Add admin</Text>
         </TouchableOpacity>
@@ -303,6 +347,9 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
             <View style={styles.cardTop}>
               <Text style={styles.cardName}>{row.display_name}</Text>
               <Text style={styles.badge}>{row.assembly_name || 'All assemblies'}</Text>
+              {row.admin_role === 'field_supervisor' ? (
+                <Text style={styles.badge}>Field supervisor</Text>
+              ) : null}
               <Text style={[styles.badge, row.disabled ? styles.badgeBlocked : styles.badgeActive]}>
                 {row.disabled ? 'BLOCKED' : 'ACTIVE'}
               </Text>
@@ -312,26 +359,47 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
             </Text>
           </View>
           {!row.is_protected && row.id > 0 ? (
-            <TouchableOpacity
-              style={styles.actionBtn}
-              disabled={actionId === row.id}
-              onPress={() => toggleBlocked(row)}
-            >
-              <Text style={styles.actionBtnText}>
-                {actionId === row.id ? '…' : row.disabled ? 'Unblock' : 'Block'}
-              </Text>
-            </TouchableOpacity>
+            <View style={styles.cardActions}>
+              <TouchableOpacity
+                style={styles.actionBtn}
+                onPress={() => {
+                  setEditingAdmin(row);
+                  setModalOpen(true);
+                }}
+              >
+                <Text style={styles.actionBtnText}>Edit</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.actionBtn}
+                disabled={actionId === row.id}
+                onPress={() => toggleBlocked(row)}
+              >
+                <Text style={styles.actionBtnText}>
+                  {actionId === row.id ? '…' : row.disabled ? 'Unblock' : 'Block'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           ) : null}
         </View>
       ))}
 
       <TablePagination total={total} offset={offset} pageSize={pageSize} onPageChange={setOffset} />
 
-      <Modal visible={modalOpen} animationType="slide" transparent onRequestClose={() => setModalOpen(false)}>
+      <Modal
+        visible={modalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => {
+          setModalOpen(false);
+          setEditingAdmin(null);
+        }}
+      >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Add admin</Text>
-            <Text style={styles.modalSub}>Create a responses dashboard login.</Text>
+            <Text style={styles.modalTitle}>{editingAdmin ? 'Edit admin' : 'Add admin'}</Text>
+            <Text style={styles.modalSub}>
+              {editingAdmin ? 'Update login, role, and assemblies.' : 'Create a responses dashboard login.'}
+            </Text>
             <TextInput
               style={styles.input}
               placeholder="Name"
@@ -363,34 +431,62 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
               value={password}
               onChangeText={setPassword}
             />
+            <Text style={styles.roleLabel}>Role</Text>
+            <View style={styles.roleRow}>
+              {(['assembly_admin', 'field_supervisor'] as const).map((role) => (
+                <TouchableOpacity
+                  key={role}
+                  style={[styles.chip, adminRole === role && styles.chipActive]}
+                  onPress={() => setAdminRole(role)}
+                >
+                  <Text style={[styles.chipText, adminRole === role && styles.chipTextActive]}>
+                    {role === 'field_supervisor' ? 'Field supervisor' : 'Assembly admin'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={styles.roleLabel}>Assemblies (multi-select)</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.formAsmRow}>
-              <TouchableOpacity
-                style={[styles.chip, !formAssembly && styles.chipActive]}
-                onPress={() => setFormAssembly('')}
-              >
-                <Text style={[styles.chipText, !formAssembly && styles.chipTextActive]}>All assemblies</Text>
-              </TouchableOpacity>
               {assemblies.map((a) => {
-                const key = String(a.assembly_no);
+                const selected = assemblyNos.includes(a.assembly_no);
                 return (
                   <TouchableOpacity
                     key={a.assembly_no}
-                    style={[styles.chip, formAssembly === key && styles.chipActive]}
-                    onPress={() => setFormAssembly(key)}
+                    style={[styles.chip, selected && styles.chipActive]}
+                    onPress={() => toggleAssemblyNo(a.assembly_no)}
                   >
-                    <Text style={[styles.chipText, formAssembly === key && styles.chipTextActive]}>
+                    <Text style={[styles.chipText, selected && styles.chipTextActive]}>
                       {a.assembly_name_en || `Assembly ${a.assembly_no}`}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
             </ScrollView>
+            {editingAdmin ? (
+              <TextInput
+                style={styles.input}
+                placeholder="New password (optional)"
+                placeholderTextColor="#94A3B8"
+                secureTextEntry
+                value={password}
+                onChangeText={setPassword}
+              />
+            ) : null}
             <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.modalCancel} onPress={() => setModalOpen(false)} disabled={saving}>
+              <TouchableOpacity
+                style={styles.modalCancel}
+                onPress={() => {
+                  setModalOpen(false);
+                  setEditingAdmin(null);
+                }}
+                disabled={saving}
+              >
                 <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.modalSave} onPress={createAdmin} disabled={saving}>
-                <Text style={styles.modalSaveText}>{saving ? 'Saving…' : 'Add admin'}</Text>
+              <TouchableOpacity style={styles.modalSave} onPress={() => void saveAdmin()} disabled={saving}>
+                <Text style={styles.modalSaveText}>
+                  {saving ? 'Saving…' : editingAdmin ? 'Save changes' : 'Add admin'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -508,6 +604,9 @@ const styles = StyleSheet.create({
   badgeActive: { color: '#15803D', backgroundColor: '#DCFCE7' },
   badgeBlocked: { color: '#B91C1C', backgroundColor: '#FEE2E2' },
   meta: { fontSize: 11, color: premium.textMuted, marginTop: 4 },
+  cardActions: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+  roleLabel: { fontSize: 11, fontWeight: '800', color: '#64748B', marginTop: 8, marginBottom: 4 },
+  roleRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 4 },
   actionBtn: {
     borderWidth: 1,
     borderColor: '#E2E8F0',

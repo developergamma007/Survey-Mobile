@@ -167,11 +167,20 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
   };
 
   const seekTo = async (ratio: number) => {
-    const sound = soundRef.current;
-    if (!sound || durationMs <= 0) return;
-    const clamped = Math.min(1, Math.max(0, ratio));
-    await sound.setPositionAsync(clamped * durationMs);
-    setPositionMs(clamped * durationMs);
+    try {
+      let sound = soundRef.current;
+      if (!sound) sound = await ensureLoaded();
+      const status = await sound.getStatusAsync();
+      if (!status.isLoaded) return;
+      const dur = status.durationMillis ?? 0;
+      if (dur <= 0) return;
+      const clamped = Math.min(1, Math.max(0, ratio));
+      await sound.setPositionAsync(clamped * dur);
+      setPositionMs(clamped * dur);
+      setDurationMs(dur);
+    } catch {
+      /* ignore seek errors */
+    }
   };
 
   if (!hasAudio) {
@@ -202,11 +211,7 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
           style={styles.track}
           onLayout={(e: LayoutChangeEvent) => setTrackWidth(e.nativeEvent.layout.width)}
           onPress={(e) => {
-            if (durationMs <= 0) {
-              if (!soundRef.current && !loading) loadAndPlay();
-              return;
-            }
-            seekTo(e.nativeEvent.locationX / trackWidth);
+            void seekTo(e.nativeEvent.locationX / Math.max(trackWidth, 1));
           }}
         >
           <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />

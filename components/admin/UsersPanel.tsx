@@ -6,12 +6,22 @@ import {
   FlatList,
   StyleSheet,
   ActivityIndicator,
+  Alert,
+  TouchableOpacity,
 } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
-import { fetchSurveyUsersPage, type SurveyUserRow } from '../../helpers/surveyUsersApi';
+import {
+  deleteSurveyUser,
+  fetchSurveyUsersPage,
+  patchSurveyUser,
+  type SurveyUserRow,
+} from '../../helpers/surveyUsersApi';
 import TablePagination from './TablePagination';
+import CustomDropdown from '../CustomDropdown';
+
+type UserSort = 'name-asc' | 'name-desc' | 'newest' | 'oldest';
 
 function formatDate(value: string) {
   try {
@@ -36,6 +46,7 @@ export default function UsersPanel() {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [sort, setSort] = useState<UserSort>('newest');
 
   useEffect(() => {
     const handle = setTimeout(() => setDebouncedQuery(query), 300);
@@ -44,7 +55,7 @@ export default function UsersPanel() {
 
   useEffect(() => {
     setOffset(0);
-  }, [debouncedQuery]);
+  }, [debouncedQuery, sort]);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -59,7 +70,7 @@ export default function UsersPanel() {
         limit: pageSize,
         offset,
         q: debouncedQuery,
-        sort: 'newest',
+        sort,
       });
       setUsers(page.items);
       setTotal(page.total);
@@ -68,7 +79,7 @@ export default function UsersPanel() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, offset, pageSize]);
+  }, [debouncedQuery, offset, pageSize, sort]);
 
   useEffect(() => {
     void reload();
@@ -101,6 +112,18 @@ export default function UsersPanel() {
           placeholder="Name or mobile…"
           placeholderTextColor={premium.textLight}
           style={styles.searchInput}
+        />
+        <CustomDropdown
+          label="Sort by"
+          value={sort}
+          onChange={(v) => setSort(v as UserSort)}
+          placeholder="Newest"
+          options={[
+            { id: 'newest', label: 'Newest' },
+            { id: 'oldest', label: 'Oldest' },
+            { id: 'name-asc', label: 'Name A–Z' },
+            { id: 'name-desc', label: 'Name Z–A' },
+          ]}
         />
         <View style={styles.countBadge}>
           <Text style={styles.countText}>{total} users</Text>
@@ -140,6 +163,45 @@ export default function UsersPanel() {
               Username: {item.username}
             </Text>
             <Text style={styles.rowMuted}>Registered: {formatDate(item.created_at)}</Text>
+            <View style={styles.actions}>
+              <TouchableOpacity
+                onPress={async () => {
+                  const token = await SecureStore.getItemAsync('token');
+                  if (!token) return;
+                  try {
+                    await patchSurveyUser(token, item.id, { disabled: !item.disabled });
+                    void reload();
+                  } catch {
+                    Alert.alert('Users', 'Could not update user.');
+                  }
+                }}
+              >
+                <Text style={styles.actionText}>{item.disabled ? 'Enable' : 'Disable'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  Alert.alert('Delete user', 'Permanently remove this surveyor login?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete',
+                      style: 'destructive',
+                      onPress: async () => {
+                        const token = await SecureStore.getItemAsync('token');
+                        if (!token) return;
+                        try {
+                          await deleteSurveyUser(token, item.id);
+                          void reload();
+                        } catch {
+                          Alert.alert('Users', 'Could not delete user.');
+                        }
+                      },
+                    },
+                  ]);
+                }}
+              >
+                <Text style={[styles.actionText, styles.actionDelete]}>Delete</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
       />
@@ -213,4 +275,7 @@ const styles = StyleSheet.create({
   badgeTextMuted: { color: '#64748B' },
   empty: { padding: 32, alignItems: 'center' },
   emptyText: { color: premium.textMuted, fontSize: 14 },
+  actions: { flexDirection: 'row', gap: 16, marginTop: 10 },
+  actionText: { fontSize: 12, fontWeight: '800', color: '#4338CA' },
+  actionDelete: { color: '#DC2626' },
 });

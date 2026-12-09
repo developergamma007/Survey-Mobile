@@ -28,6 +28,7 @@ export type SurveyResponseRow = {
   audio_base64?: string | null;
   dynamic_answers: string | null;
   created_at: string;
+  review_status?: string | null;
 };
 
 export type RecordColumn = {

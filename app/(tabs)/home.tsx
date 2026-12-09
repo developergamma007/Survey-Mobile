@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { View, Text, TextInput, ScrollView, StyleSheet, TouchableOpacity, Alert, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, useRouter } from 'expo-router';
@@ -18,7 +18,14 @@ import { fetchFieldConfig, uploadSurveyAudio, DEFAULT_FIELD_CONFIG, type SurveyF
 import { buildStructuredDynamicAnswers } from '../../helpers/surveyFieldKeys';
 import { buildVoterFormPatch, buildVoterSubtitle, pickVoterValue, type VoterSuggestion } from '../../helpers/voterSearch';
 import * as Linking from 'expo-linking';
-import { findWardByLinkedName, parseWardFromUrl, resolveInitialWardName } from '../../helpers/wardContext';
+import {
+    findWardByLinkedName,
+    parseWardFromUrl,
+    resolveInitialWardName,
+    validateSurveyorWardScope,
+    validateSurveyorBoothScope,
+} from '../../helpers/wardContext';
+import { boothToDropdownOption, normalizeBoothNo } from '../../helpers/boothDisplay';
 import { surveyorDefaults, type SurveyorProfile } from '../../helpers/surveyorSession';
 import PulseSyncLoginScreen from '../../components/PulseSyncLoginScreen';
 import { MAX_SURVEY_AUDIO_MS } from '../../helpers/audioLimits';
@@ -137,6 +144,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     const [wards, setWards] = useState<Ward[]>([]);
     const [assemblies, setAssemblies] = useState<Array<{ assembly_no: number; assembly_name_en: string | null }>>([]);
     const [booths, setBooths] = useState<Booth[]>([]);
+    const [boothsLoading, setBoothsLoading] = useState(false);
     const [dynamicQuestions, setDynamicQuestions] = useState<DynamicQuestion[]>([]);
     const audioRecorder = useAudioRecorder(SURVEY_FIELD_RECORDING_OPTIONS);
     const recorderState = useAudioRecorderState(audioRecorder);
@@ -157,7 +165,95 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
     const sf = fieldConfig.surveyorFields;
     const vf = fieldConfig.voterFields;
+    const wardFieldEnabled = sf.ward ?? true;
     const showVoterSearch = fieldConfig.enableVoterSearch && form.gbaWardId > 0;
+
+    const scopeError = useMemo(
+        () => (wardFieldEnabled ? validateSurveyorWardScope(form, { wardFieldEnabled }) : null),
+        [form, wardFieldEnabled],
+    );
+
+    const boothError = useMemo(
+        () =>
+            validateSurveyorBoothScope(form, {
+                pollingStationEnabled: sf.pollingStation ?? true,
+                boothsAvailable: booths.length,
+                allowManualWhenNoBooths: useManualBooth,
+                boothsLoading,
+            }),
+        [form.pollingStationId, form.pollingStationName, sf.pollingStation, booths.length, useManualBooth, boothsLoading],
+    );
+
+    const preStartBlockError = scopeError || boothError;
+
+    const assemblyOptions = useMemo(
+        () =>
+            assemblies
+                .slice()
+                .sort((a, b) => a.assembly_no - b.assembly_no)
+                .map((a) => ({
+                    id: a.assembly_no,
+                    label: a.assembly_name_en?.trim() || `Assembly ${a.assembly_no}`,
+                })),
+        [assemblies],
+    );
+
+    const wardsInAssembly = useMemo(() => {
+        if (!form.assemblyNo) return [];
+        return wards.filter((w) => w.assembly_no === form.assemblyNo);
+    }, [wards, form.assemblyNo]);
+
+    const onAssemblyChange = useCallback(
+        (val: string | number) => {
+            const assemblyNo = Number(val);
+            const assemblyRow = assemblies.find((item) => item.assembly_no === assemblyNo);
+            const assemblyName =
+                assemblyRow?.assembly_name_en?.trim() || (assemblyNo ? `Assembly ${assemblyNo}` : '');
+            setForm((prev) => ({
+                ...prev,
+                assemblyNo,
+                assembly: assemblyName,
+                gbaWard: '',
+                gbaWardId: 0,
+                pollingStationName: '',
+                pollingStationId: 0,
+                pollingStationNumber: '',
+                dynamicAnswers: {},
+            }));
+            setSelectedVoter(null);
+            setVoterSearchQuery('');
+            setVoterSuggestions([]);
+            setVoterSearchAttempted(false);
+        },
+        [assemblies],
+    );
+
+    const selectWardById = useCallback(
+        (val: string | number) => {
+            const ward = wardsInAssembly.find((w) => w.id === Number(val));
+            if (!ward) return;
+            const assemblyRow = assemblies.find((item) => item.assembly_no === ward.assembly_no);
+            const assemblyName =
+                assemblyRow?.assembly_name_en?.trim() ||
+                (ward.assembly_no ? `Assembly ${ward.assembly_no}` : '');
+            setForm((prev) => ({
+                ...prev,
+                gbaWard: ward.ward_name_en,
+                gbaWardId: ward.id,
+                assembly: assemblyName,
+                assemblyNo: ward.assembly_no ?? prev.assemblyNo,
+                pollingStationName: '',
+                pollingStationId: 0,
+                pollingStationNumber: '',
+                dynamicAnswers: {},
+            }));
+            setSelectedVoter(null);
+            setVoterSearchQuery('');
+            setVoterSuggestions([]);
+            setVoterSearchAttempted(false);
+        },
+        [wardsInAssembly, assemblies],
+    );
 
     useEffect(() => {
         const defaults = surveyorDefaults(profile);
@@ -307,11 +403,15 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     };
 
     const fetchBooths = async (wardId: number) => {
+        setBoothsLoading(true);
+        setBooths([]);
         try {
             const response = await axios.get(`${API_URL}/api/booths`, { params: { ward_id: wardId } });
             setBooths(Array.isArray(response.data) ? response.data : []);
         } catch {
             setBooths([]);
+        } finally {
+            setBoothsLoading(false);
         }
     };
 
@@ -361,12 +461,8 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
     async function handleStartSurvey() {
         if (isStarting) return;
-        if ((sf.ward ?? true) && !form.gbaWardId) {
-            Alert.alert('Ward required', 'Select Ward Name / Assembly Name before starting.');
-            return;
-        }
-        if ((sf.pollingStation ?? true) && !useManualBooth && !form.pollingStationId) {
-            Alert.alert('Polling station required', 'Select a polling station before starting.');
+        if (preStartBlockError) {
+            Alert.alert('Cannot start survey', preStartBlockError);
             return;
         }
         setIsStarting(true);
@@ -423,12 +519,16 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
             Alert.alert('Error', mobileErr);
             return;
         }
-        if ((sf.ward ?? true) && !form.gbaWard) {
-            Alert.alert('Error', 'Please select a ward before submitting.');
-            return;
-        }
-        if ((sf.pollingStation ?? true) && !useManualBooth && !form.pollingStationId) {
-            Alert.alert('Error', 'Please select a polling station before submitting.');
+        const scopeErr = validateSurveyorWardScope(form, { wardFieldEnabled: sf.ward ?? true });
+        const boothErr = validateSurveyorBoothScope(form, {
+            pollingStationEnabled: sf.pollingStation ?? true,
+            boothsAvailable: booths.length,
+            allowManualWhenNoBooths: useManualBooth,
+            boothsLoading: false,
+        });
+        const blockErr = scopeErr || boothErr;
+        if (blockErr) {
+            Alert.alert('Error', blockErr);
             return;
         }
 
@@ -446,8 +546,6 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
             }
 
             const uri = await stopRecording();
-            const audioUpload = await uploadSurveyAudio(uri, token);
-
             const wardName = form.gbaWard;
 
             const voter = selectedVoter ?? ({} as VoterSuggestion);
@@ -491,8 +589,6 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 interviewerEducation: resolveOthersValue(form.interviewerEducation, form.interviewerEducationOther),
                 latitude: currentLocation.coords.latitude,
                 longitude: currentLocation.coords.longitude,
-                audioKey: audioUpload.audioKey ?? null,
-                audio_base64: audioUpload.audio_base64 ?? null,
                 dynamicAnswers: JSON.stringify(structuredAnswers),
                 voterNameEn: pickVoterValue(voter, ['name_en']) || form.interviewerName || null,
                 voterNameKannada: pickVoterValue(voter, ['name_kannada']) || null,
@@ -508,49 +604,78 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 voterRelType: pickVoterValue(voter, ['rel_type', 'relation_type']) || null,
             };
 
+            const resetAfterSubmit = () => {
+                setMySurveyEntryCount((count) => (count === null ? count : count + 1));
+                setForm((prev) => ({
+                    ...prev,
+                    interviewerName: '',
+                    interviewerAge: '',
+                    interviewerGender: '',
+                    interviewerGenderOther: '',
+                    interviewerCaste: '',
+                    interviewerCasteOther: '',
+                    interviewerCommunity: '',
+                    interviewerCommunityOther: '',
+                    interviewerMobile: '',
+                    interviewerEducation: '',
+                    interviewerEducationOther: '',
+                    interviewerWork: '',
+                    interviewerHouseholdIncome: '',
+                    interviewerCurrentAddress: '',
+                    voterOfConstituency: '',
+                    q1: '',
+                    q2: '',
+                    q3: '',
+                    q4: '',
+                    candidatePriority1: '',
+                    candidatePriority2: '',
+                    candidatePriority3: '',
+                    gbaWardId: 0,
+                    pollingStationId: 0,
+                    dynamicAnswers: {},
+                }));
+                setSelectedVoter(null);
+                setVoterSearchQuery('');
+                setSurveyStartedAt(null);
+                setIsSurveyStarted(false);
+            };
+
             try {
-                await axios.post(`${API_URL}/surveys`, payload, { headers });
-            } catch (postErr) {
-                if (isLikelyOfflineError(postErr)) {
+                const audioUpload = await uploadSurveyAudio(uri, token);
+                const fullPayload = {
+                    ...payload,
+                    audioKey: audioUpload.audioKey ?? null,
+                    audio_base64: audioUpload.audio_base64 ?? null,
+                };
+                await axios.post(`${API_URL}/surveys`, fullPayload, { headers, timeout: 120_000 });
+            } catch (submitErr) {
+                if (isLikelyOfflineError(submitErr)) {
                     await enqueueOfflineSubmission(payload, uri);
                     Alert.alert(
                         'Saved offline',
-                        'No network — your survey is queued. Open Logs to sync when online.',
+                        'No network — your survey and recording are saved on this device. Open Logs to sync when online (or pull to refresh there).',
                     );
-                    setSubmitting(false);
+                    resetAfterSubmit();
                     return;
                 }
-                throw postErr;
+                throw submitErr;
             }
             Alert.alert('Success', 'Survey Submitted!');
-            setMySurveyEntryCount((count) => count === null ? count : count + 1);
-            setForm(prev => ({
-                ...prev,
-                interviewerName: '', interviewerAge: '', interviewerGender: '', interviewerGenderOther: '',
-                interviewerCaste: '', interviewerCasteOther: '', interviewerCommunity: '', interviewerCommunityOther: '',
-                interviewerMobile: '', interviewerEducation: '', interviewerEducationOther: '', interviewerWork: '',
-                interviewerHouseholdIncome: '', interviewerCurrentAddress: '', voterOfConstituency: '',
-                q1: '', q2: '', q3: '', q4: '', candidatePriority1: '', candidatePriority2: '', candidatePriority3: '',
-                gbaWardId: 0, pollingStationId: 0, dynamicAnswers: {},
-            }));
-            setSelectedVoter(null);
-            setVoterSearchQuery('');
-            setSurveyStartedAt(null);
-            setIsSurveyStarted(false);
+            resetAfterSubmit();
         } catch (e: unknown) {
             if (axios.isAxiosError(e)) {
                 const detail = e.response?.data?.detail;
                 const message = Array.isArray(detail)
                     ? detail.map((d: { msg?: string }) => d.msg).filter(Boolean).join(', ')
                     : typeof detail === 'string'
-                        ? detail
-                        : e.message;
+                      ? detail
+                      : e.message;
                 if (e.response?.status === 403) {
                     Alert.alert('Cannot Submit', message || 'Admin accounts cannot submit surveys.');
                 } else if (e.response?.status === 413) {
                     Alert.alert(
                         'Error',
-                        'Submission failed: request is too large, most likely because the audio upload was rejected. Please retry with a shorter recording or increase the backend upload limit.'
+                        'Submission failed: request is too large, most likely because the audio upload was rejected. Please retry with a shorter recording or increase the backend upload limit.',
                     );
                 } else {
                     Alert.alert('Error', `Submission failed: ${message}`);
@@ -569,6 +694,41 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
     const updateMobileField = (key: 'surveyorMobile' | 'interviewerMobile', value: string) => {
         updateField(key, digitsOnly(value));
+    };
+
+    const renderWardAssemblyPickers = () => {
+        if (!wardFieldEnabled) return null;
+        return (
+            <>
+                <CustomDropdown
+                    label="Assembly"
+                    placeholder="Select assembly"
+                    search
+                    options={assemblyOptions}
+                    value={form.assemblyNo || ''}
+                    onChange={onAssemblyChange}
+                />
+                <CustomDropdown
+                    label="Ward"
+                    placeholder={form.assemblyNo ? 'Select ward in this assembly' : 'Select assembly first'}
+                    disabled={!form.assemblyNo}
+                    search
+                    options={wardsInAssembly.map((w) => ({
+                        id: w.id,
+                        label: w.ward_name_en,
+                        subLabel: w.ward_name_local || undefined,
+                    }))}
+                    value={form.gbaWardId || ''}
+                    onChange={selectWardById}
+                />
+                {scopeError ? (
+                    <View style={styles.scopeErrorBanner}>
+                        <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                        <Text style={styles.scopeErrorText}>{scopeError}</Text>
+                    </View>
+                ) : null}
+            </>
+        );
     };
 
     const renderOthersInput = (field: keyof typeof OTHER_FIELDS) => {
@@ -604,54 +764,20 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
             {!isSurveyStarted ? (
                 <View style={styles.startContainer}>
-                    {(sf.ward ?? true) && (
-                        <CustomDropdown
-                            label="Ward Name / Assembly Name"
-                            placeholder="Select ward"
-                            search
-                            options={wards.map((w) => {
-                                const assemblyRow = assemblies.find((item) => item.assembly_no === w.assembly_no);
-                                const asm =
-                                    assemblyRow?.assembly_name_en?.trim() ||
-                                    (w.assembly_no ? `Assembly ${w.assembly_no}` : '');
-                                return {
-                                    id: w.id,
-                                    label: asm ? `${w.ward_name_en} · ${asm}` : w.ward_name_en,
-                                    subLabel: w.ward_name_local || undefined,
-                                };
-                            })}
-                            value={form.gbaWardId || ''}
-                            onChange={(val) => {
-                                const ward = wards.find((w) => w.id === Number(val));
-                                if (!ward) return;
-                                const assemblyRow = assemblies.find((item) => item.assembly_no === ward.assembly_no);
-                                const assemblyName =
-                                    assemblyRow?.assembly_name_en?.trim() ||
-                                    (ward.assembly_no ? `Assembly ${ward.assembly_no}` : '');
-                                setForm((prev) => ({
-                                    ...prev,
-                                    gbaWard: ward.ward_name_en,
-                                    gbaWardId: ward.id,
-                                    assembly: assemblyName,
-                                    assemblyNo: ward.assembly_no ?? prev.assemblyNo,
-                                    pollingStationName: '',
-                                    pollingStationId: 0,
-                                    pollingStationNumber: '',
-                                }));
-                            }}
-                        />
-                    )}
+                    {renderWardAssemblyPickers()}
                     {(sf.pollingStation ?? true) && !useManualBooth && (
                         <CustomDropdown
                             label="Polling Station"
-                            placeholder={form.gbaWardId ? 'Search booth no or name' : 'Select ward first'}
-                            disabled={!form.gbaWardId}
+                            placeholder={
+                                boothsLoading
+                                    ? 'Loading booths…'
+                                    : form.gbaWardId
+                                      ? 'Search booth number or name…'
+                                      : 'Select ward first'
+                            }
+                            disabled={!form.gbaWardId || boothsLoading}
                             search
-                            options={booths.map((b) => ({
-                                id: b.id,
-                                label: `${b.booth_no} - ${b.booth_add_en || `Booth ${b.booth_no}`}`,
-                                subLabel: b.booth_add_local || undefined,
-                            }))}
+                            options={booths.map((b) => boothToDropdownOption(b))}
                             value={form.pollingStationId}
                             onChange={(val) => {
                                 const booth = booths.find((b) => b.id === val);
@@ -659,12 +785,23 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                                     ...prev,
                                     pollingStationName: booth?.booth_add_en || '',
                                     pollingStationId: val as number,
-                                    pollingStationNumber: booth?.booth_no || '',
+                                    pollingStationNumber: booth ? normalizeBoothNo(booth.booth_no) : '',
                                 }));
                             }}
+                            searchPlaceholder="Booth number or name…"
                         />
                     )}
-                    <TouchableOpacity style={[styles.startButton, isStarting && { opacity: 0.7 }]} onPress={handleStartSurvey} disabled={isStarting}>
+                    {preStartBlockError ? (
+                        <View style={styles.scopeErrorBanner}>
+                            <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                            <Text style={styles.scopeErrorText}>{preStartBlockError}</Text>
+                        </View>
+                    ) : null}
+                    <TouchableOpacity
+                        style={[styles.startButton, (isStarting || preStartBlockError) && styles.buttonDisabled]}
+                        onPress={handleStartSurvey}
+                        disabled={isStarting || !!preStartBlockError}
+                    >
                         {isStarting ? <ActivityIndicator size="large" color="white" /> : <Text style={styles.startText}>Start Survey</Text>}
                     </TouchableOpacity>
                     <View style={styles.entryCountBadge}>
@@ -694,50 +831,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 <>
                     <View style={styles.section}>
                         <Text style={styles.sectionTitle}>Surveyor Information</Text>
-                        {(sf.ward ?? true) && (
-                            <>
-                            <TextInput
-                                style={[styles.input, styles.inputReadOnly]}
-                                value={form.assembly}
-                                editable={false}
-                                placeholder="Assembly name"
-                            />
-                            <CustomDropdown
-                                label="Ward Name / Assembly Name"
-                                placeholder="Select ward"
-                                search
-                                options={wards.map((w) => ({
-                                    id: w.id,
-                                    label: w.ward_name_en,
-                                    subLabel: w.ward_name_local || undefined,
-                                }))}
-                                value={form.gbaWardId || ''}
-                                onChange={(val) => {
-                                    const ward = wards.find((w) => w.id === Number(val));
-                                    if (!ward) return;
-                                    const assemblyRow = assemblies.find((item) => item.assembly_no === ward.assembly_no);
-                                    const assemblyName =
-                                        assemblyRow?.assembly_name_en?.trim() ||
-                                        (ward.assembly_no ? `Assembly ${ward.assembly_no}` : '');
-                                    setForm((prev) => ({
-                                        ...prev,
-                                        gbaWard: ward.ward_name_en,
-                                        gbaWardId: ward.id,
-                                        assembly: assemblyName,
-                                        assemblyNo: ward.assembly_no ?? prev.assemblyNo,
-                                        pollingStationName: '',
-                                        pollingStationId: 0,
-                                        pollingStationNumber: '',
-                                        dynamicAnswers: {},
-                                    }));
-                                    setSelectedVoter(null);
-                                    setVoterSearchQuery('');
-                                    setVoterSuggestions([]);
-                                    setVoterSearchAttempted(false);
-                                }}
-                            />
-                            </>
-                        )}
+                        {renderWardAssemblyPickers()}
 
                         {(sf.pollingStation ?? true) && (
                             useManualBooth ? (
@@ -754,22 +848,26 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                                 <>
                                     <CustomDropdown
                                         label="Polling Station"
-                                        placeholder={form.gbaWardId ? 'Select Polling Station' : 'Select ward first'}
-                                        disabled={!form.gbaWardId}
+                                        placeholder={
+                                            boothsLoading
+                                                ? 'Loading booths…'
+                                                : form.gbaWardId
+                                                  ? 'Search booth number or name…'
+                                                  : 'Select ward first'
+                                        }
+                                        disabled={!form.gbaWardId || boothsLoading}
                                         search
-                                        options={booths.map(b => ({
-                                            id: b.id,
-                                            label: `${b.booth_no} - ${b.booth_add_en || `Booth ${b.booth_no}`}`,
-                                            subLabel: b.booth_add_local || undefined,
-                                        }))}
+                                        options={booths.map((b) => boothToDropdownOption(b))}
                                         value={form.pollingStationId}
                                         onChange={(val) => {
                                             const booth = booths.find(b => b.id === val);
                                             setForm(prev => ({
                                                 ...prev, pollingStationName: booth?.booth_add_en || '',
-                                                pollingStationId: val as number, pollingStationNumber: booth?.booth_no || '',
+                                                pollingStationId: val as number,
+                                                pollingStationNumber: booth ? normalizeBoothNo(booth.booth_no) : '',
                                             }));
                                         }}
+                                        searchPlaceholder="Booth number or name…"
                                     />
                                 </>
                             )
@@ -963,7 +1061,17 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                         <Text style={styles.gpsText}>GPS: {location.coords.latitude.toFixed(4)}, {location.coords.longitude.toFixed(4)}</Text>
                     )}
 
-                    <TouchableOpacity style={[styles.submitButton, submitting && styles.disabledButton]} onPress={handleSubmit} disabled={submitting}>
+                    {preStartBlockError ? (
+                        <View style={[styles.scopeErrorBanner, { marginTop: 8 }]}>
+                            <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                            <Text style={styles.scopeErrorText}>{preStartBlockError}</Text>
+                        </View>
+                    ) : null}
+                    <TouchableOpacity
+                        style={[styles.submitButton, (submitting || preStartBlockError) && styles.disabledButton]}
+                        onPress={handleSubmit}
+                        disabled={submitting || !!preStartBlockError}
+                    >
                         {submitting ? <ActivityIndicator color="white" /> : <Text style={styles.submitText}>Complete Survey</Text>}
                     </TouchableOpacity>
                 </>
@@ -1034,6 +1142,27 @@ const styles = StyleSheet.create({
         borderColor: '#b8bfbb',
     },
     submitButton: { backgroundColor: '#007AFF', padding: 16, borderRadius: 10, alignItems: 'center', marginTop: 10, marginBottom: 40 },
+    disabledButton: { backgroundColor: '#a0c4ff' },
+    submitText: { color: 'white', fontWeight: 'bold', fontSize: 18 },
+    startContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 80 },
+    startButton: { backgroundColor: '#34C759', padding: 40, borderRadius: 100, width: 220, height: 220, justifyContent: 'center', alignItems: 'center', elevation: 12 },
+    startText: { color: 'white', fontWeight: 'bold', fontSize: 26, textAlign: 'center' },
+    wardHint: { fontSize: 14, color: '#94a3b8', fontStyle: 'italic', lineHeight: 20, marginBottom: 8 },
+    scopeErrorBanner: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 8,
+        width: '100%',
+        maxWidth: 360,
+        marginBottom: 12,
+        padding: 12,
+        borderRadius: 10,
+        backgroundColor: '#FEF2F2',
+        borderWidth: 1,
+        borderColor: '#FECACA',
+    },
+    scopeErrorText: { flex: 1, fontSize: 13, fontWeight: '600', color: '#B91C1C', lineHeight: 18 },
+    buttonDisabled: { opacity: 0.45 },
     disabledButton: { backgroundColor: '#a0c4ff' },
     submitText: { color: 'white', fontWeight: 'bold', fontSize: 18 },
     startContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 80 },

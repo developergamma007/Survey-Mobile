@@ -14,6 +14,8 @@ import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import { decodeUsernameFromToken } from '../../helpers/auth';
 import { isResponsesAdmin } from '../../helpers/adminUsers';
+import { adminRoleLabel, profileAdminMenuItems } from '../../helpers/adminMenu';
+import type { AdminTab } from '../../components/admin/AdminTabBar';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import PulseSyncLoginScreen from '../../components/PulseSyncLoginScreen';
 
@@ -86,66 +88,31 @@ export default function AdminProfile() {
           </Text>
         </View>
         <Text style={styles.heroTitle}>{profile?.display_name || username}</Text>
-        <Text style={styles.heroSub}>
-          {isResponsesAdmin(profile) ? 'Signed in as admin' : 'Signed in as field surveyor'}
-        </Text>
+        <Text style={styles.heroSub}>{adminRoleLabel(profile)}</Text>
       </View>
 
       {isResponsesAdmin(profile) ? (
       <View style={styles.card}>
-        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin')}>
-          <Ionicons name="speedometer-outline" size={22} color={L.emeraldDark} />
-          <View style={styles.menuTextWrap}>
-            <Text style={styles.menuTitle}>PulseSync Admin</Text>
-            <Text style={styles.menuSub}>Insights, records, users, admins and volunteer analysis</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color="#ccc" />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin?tab=list')}>
-          <Ionicons name="list-outline" size={22} color={L.emeraldDark} />
-          <View style={styles.menuTextWrap}>
-            <Text style={styles.menuTitle}>Field Records</Text>
-            <Text style={styles.menuSub}>View submissions, audio, geotag, export CSV</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color="#ccc" />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin?tab=questions')}>
-          <Ionicons name="settings-outline" size={22} color={L.emeraldDark} />
-          <View style={styles.menuTextWrap}>
-            <Text style={styles.menuTitle}>Survey Flow</Text>
-            <Text style={styles.menuSub}>Manage ward questions</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color="#ccc" />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin?tab=users')}>
-          <Ionicons name="people-outline" size={22} color={L.emeraldDark} />
-          <View style={styles.menuTextWrap}>
-            <Text style={styles.menuTitle}>Users</Text>
-            <Text style={styles.menuSub}>Field surveyors registered via sign-in</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color="#ccc" />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin?tab=admins')}>
-          <Ionicons name="shield-outline" size={22} color={L.emeraldDark} />
-          <View style={styles.menuTextWrap}>
-            <Text style={styles.menuTitle}>Manage Admins</Text>
-            <Text style={styles.menuSub}>Dashboard logins, assembly scope, block / unblock</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color="#ccc" />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/admin?tab=volunteer-analysis')}>
-          <Ionicons name="bar-chart-outline" size={22} color={L.emeraldDark} />
-          <View style={styles.menuTextWrap}>
-            <Text style={styles.menuTitle}>Volunteer Analysis</Text>
-            <Text style={styles.menuSub}>Surveyor activity, GPS coverage and ward totals</Text>
-          </View>
-          <Ionicons name="chevron-forward" size={18} color="#ccc" />
-        </TouchableOpacity>
+        {profileAdminMenuItems(profile).map((item) => (
+          <TouchableOpacity
+            key={item.id}
+            style={styles.menuItem}
+            onPress={() => {
+              if (item.id === 'dashboard') {
+                router.push('/admin');
+                return;
+              }
+              router.push(`/admin?tab=${item.id as AdminTab}`);
+            }}
+          >
+            <Ionicons name={item.icon as keyof typeof Ionicons.glyphMap} size={22} color={L.emeraldDark} />
+            <View style={styles.menuTextWrap}>
+              <Text style={styles.menuTitle}>{item.title}</Text>
+              <Text style={styles.menuSub}>{item.subtitle}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#ccc" />
+          </TouchableOpacity>
+        ))}
       </View>
       ) : (
         <View style={styles.card}>

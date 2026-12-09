@@ -1,5 +1,7 @@
 import axios from 'axios';
 import { API_URL } from '../constants/config';
+import { buildFieldRecordsFilterParams } from './columnFiltersApi';
+import type { ColumnFiltersState } from './columnFilters';
 import {
   FIELD_RECORDS_UNASSIGNED_ASSEMBLY,
   FIELD_RECORDS_UNASSIGNED_WARD,
@@ -69,6 +71,9 @@ export function wardSelectionToApi(selectedWard: string): { ward_mode: string; w
 export type FetchResponsesOptions = {
   selectedWard?: string;
   reviewStatus?: string;
+  durMin?: string;
+  durMax?: string;
+  columnFilters?: ColumnFiltersState;
   limit?: number;
   offset?: number;
   /** Full export / Insights bundle */
@@ -81,12 +86,13 @@ export async function fetchSurveyResponsesPage(
   token: string,
   options: FetchResponsesOptions,
 ): Promise<PaginatedSurveys> {
-  const ward = wardSelectionToApi(options.selectedWard ?? '');
-  const params = new URLSearchParams();
-  params.set('ward_mode', ward.ward_mode);
-  if (ward.ward_selected) params.set('ward_selected', ward.ward_selected);
-  const review = (options.reviewStatus || 'all').trim();
-  if (review !== 'all') params.set('review_status', review);
+  const params = buildFieldRecordsFilterParams({
+    selectedWard: options.selectedWard,
+    reviewStatus: options.reviewStatus,
+    durMin: options.durMin,
+    durMax: options.durMax,
+    columnFilters: options.columnFilters,
+  });
   if (options.all) {
     params.set('all', '1');
   }
