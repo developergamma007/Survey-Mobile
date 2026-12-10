@@ -184,7 +184,8 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         [form.pollingStationId, form.pollingStationName, sf.pollingStation, booths.length, useManualBooth, boothsLoading],
     );
 
-    const preStartBlockError = scopeError || boothError;
+    const preStartBlockError = scopeError;
+    const submitBlockError = scopeError || boothError;
 
     const assemblyOptions = useMemo(
         () =>
@@ -765,32 +766,6 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
             {!isSurveyStarted ? (
                 <View style={styles.startContainer}>
                     {renderWardAssemblyPickers()}
-                    {(sf.pollingStation ?? true) && !useManualBooth && (
-                        <CustomDropdown
-                            label="Polling Station"
-                            placeholder={
-                                boothsLoading
-                                    ? 'Loading booths…'
-                                    : form.gbaWardId
-                                      ? 'Search booth number or name…'
-                                      : 'Select ward first'
-                            }
-                            disabled={!form.gbaWardId || boothsLoading}
-                            search
-                            options={booths.map((b) => boothToDropdownOption(b))}
-                            value={form.pollingStationId}
-                            onChange={(val) => {
-                                const booth = booths.find((b) => b.id === val);
-                                setForm((prev) => ({
-                                    ...prev,
-                                    pollingStationName: booth?.booth_add_en || '',
-                                    pollingStationId: val as number,
-                                    pollingStationNumber: booth ? normalizeBoothNo(booth.booth_no) : '',
-                                }));
-                            }}
-                            searchPlaceholder="Booth number or name…"
-                        />
-                    )}
                     {preStartBlockError ? (
                         <View style={styles.scopeErrorBanner}>
                             <Ionicons name="alert-circle" size={18} color="#B91C1C" />
@@ -1061,16 +1036,16 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                         <Text style={styles.gpsText}>GPS: {location.coords.latitude.toFixed(4)}, {location.coords.longitude.toFixed(4)}</Text>
                     )}
 
-                    {preStartBlockError ? (
+                    {submitBlockError ? (
                         <View style={[styles.scopeErrorBanner, { marginTop: 8 }]}>
                             <Ionicons name="alert-circle" size={18} color="#B91C1C" />
-                            <Text style={styles.scopeErrorText}>{preStartBlockError}</Text>
+                            <Text style={styles.scopeErrorText}>{submitBlockError}</Text>
                         </View>
                     ) : null}
                     <TouchableOpacity
-                        style={[styles.submitButton, (submitting || preStartBlockError) && styles.disabledButton]}
+                        style={[styles.submitButton, (submitting || submitBlockError) && styles.disabledButton]}
                         onPress={handleSubmit}
-                        disabled={submitting || !!preStartBlockError}
+                        disabled={submitting || !!submitBlockError}
                     >
                         {submitting ? <ActivityIndicator color="white" /> : <Text style={styles.submitText}>Complete Survey</Text>}
                     </TouchableOpacity>
