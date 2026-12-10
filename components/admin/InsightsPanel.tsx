@@ -1,11 +1,12 @@
-import { useMemo } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { useMemo, useState, useCallback } from 'react';
+import { View, Text, ScrollView, StyleSheet, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import PieDonutChart from '../PieDonutChart';
 import { buildFieldDistribution } from '../../helpers/surveyAnalytics';
 import type { SurveyResponseRow } from '../../helpers/fieldRecords';
+import { downloadPieChartsAsPdf } from '../../helpers/pieChartPdfExport';
 
 type Props = {
   data: SurveyResponseRow[];
@@ -80,14 +81,60 @@ export default function InsightsPanel({ data }: Props) {
   const topAnswer =
     [...genderData, ...casteData, ...partyData].sort((a, b) => b.value - a.value)[0]?.name ?? 'N/A';
 
+  const chartSections = useMemo(
+    () =>
+      [
+        { title: 'Gender', data: genderData },
+        { title: 'Caste', data: casteData },
+        { title: 'Education', data: educationData },
+        { title: 'Party preferences (Q1–Q4)', data: partyData },
+      ].filter((s) => s.data.length > 0),
+    [genderData, casteData, educationData, partyData],
+  );
+
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  const onDownloadPdf = useCallback(async () => {
+    if (pdfBusy) return;
+    setPdfBusy(true);
+    try {
+      await downloadPieChartsAsPdf(chartSections, 'insights_pie-charts.pdf', 'Loaded responses');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not export PDF.';
+      Alert.alert('Download', message);
+    } finally {
+      setPdfBusy(false);
+    }
+  }, [chartSections, pdfBusy]);
+
   return (
     <ScrollView
       style={styles.scroll}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      <Text style={styles.heading}>Insights</Text>
-      <Text style={styles.sub}>Demographics and party trends for loaded responses.</Text>
+      <View style={styles.titleRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.heading}>Insights</Text>
+          <Text style={styles.sub}>Demographics and party trends for loaded responses.</Text>
+        </View>
+        {chartSections.length > 0 ? (
+          <Pressable
+            style={({ pressed }) => [styles.pdfBtn, pressed && styles.pdfBtnPressed]}
+            onPress={() => void onDownloadPdf()}
+            disabled={pdfBusy}
+          >
+            {pdfBusy ? (
+              <ActivityIndicator size="small" color="#4338CA" />
+            ) : (
+              <>
+                <Ionicons name="download-outline" size={14} color="#4338CA" />
+                <Text style={styles.pdfBtnText}>PDF</Text>
+              </>
+            )}
+          </Pressable>
+        ) : null}
+      </View>
 
       <View style={styles.statsGrid}>
         <StatCard icon="people-outline" label="Total Responses" value={totalResponses} color="#3B82F6" />
@@ -113,6 +160,22 @@ export default function InsightsPanel({ data }: Props) {
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
   content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 24 },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 2 },
+  pdfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    backgroundColor: '#EEF2FF',
+    minWidth: 64,
+    justifyContent: 'center',
+  },
+  pdfBtnPressed: { opacity: 0.85 },
+  pdfBtnText: { fontSize: 11, fontWeight: '800', color: '#4338CA' },
   heading: { fontSize: 16, fontWeight: '900', color: premium.text, marginBottom: 2 },
   sub: { fontSize: 11, color: premium.textMuted, marginBottom: 10, lineHeight: 16 },
   statsGrid: {

@@ -1,0 +1,43 @@
+import axios from 'axios';
+import { API_URL } from '../constants/config';
+import type { SurveyFieldConfig } from './surveyApi';
+
+export type SurveyBootstrapWard = {
+  id: number;
+  ward_name_en: string | null;
+  assembly_no: number | null;
+};
+
+export type SurveyBootstrapAssembly = {
+  assembly_no: number;
+  assembly_name_en: string | null;
+};
+
+export type SurveyBootstrapBooth = {
+  id: number;
+  ward_id: number;
+  booth_no: string;
+  booth_add_en: string;
+};
+
+export type SurveyBootstrapQuestion = {
+  id: number;
+  text: string;
+  options: string;
+};
+
+export type SurveyBootstrapPayload = {
+  ward: SurveyBootstrapWard | null;
+  assembly: SurveyBootstrapAssembly | null;
+  booths: SurveyBootstrapBooth[];
+  form_config: SurveyFieldConfig & { resolvedFrom?: string | null };
+  questions: SurveyBootstrapQuestion[];
+};
+
+export async function fetchSurveyBootstrap(wardLink: string): Promise<SurveyBootstrapPayload> {
+  const res = await axios.get<SurveyBootstrapPayload>(`${API_URL}/api/survey-bootstrap`, {
+    params: { ward: wardLink },
+    timeout: 60000,
+  });
+  return res.data;
+}

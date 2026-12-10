@@ -37,6 +37,7 @@ import {
   getRecordCellValue,
   hasGeotag,
   hasSurveyAudio,
+  surveyDurationSeconds,
   questionAnswerKey,
   questionColumnLabel,
   type RecordColumn,
@@ -326,7 +327,11 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
 
         <View style={styles.audioRow}>
           {audioPlayerMode && !supervisorMode ? (
-            <FieldRecordAudioPlayer surveyId={item.id} hasAudio={audio} />
+            <FieldRecordAudioPlayer
+              surveyId={item.id}
+              hasAudio={audio}
+              fallbackDurationSec={surveyDurationSeconds(item)}
+            />
           ) : (
             <Text
               style={[
@@ -343,12 +348,33 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
             <Text style={styles.reviewLabel}>
               Review: {(item.review_status || 'pending').toUpperCase()}
             </Text>
-            <TouchableOpacity onPress={() => void patchReview(item.id, 'approved')}>
-              <Text style={styles.reviewApprove}>Approve</Text>
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => void patchReview(item.id, 'rejected')}>
-              <Text style={styles.reviewReject}>Reject</Text>
-            </TouchableOpacity>
+            {(() => {
+              const status = (item.review_status || 'pending').toLowerCase();
+              const isApproved = status === 'approved';
+              const isRejected = status === 'rejected';
+              return (
+                <>
+                  <TouchableOpacity
+                    style={[styles.reviewActionBtn, styles.reviewApproveBtn, isApproved && styles.reviewApproveActive]}
+                    onPress={() => void patchReview(item.id, 'approved')}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={[styles.reviewApproveText, isApproved && styles.reviewActionTextActive]}>
+                      Approve
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.reviewActionBtn, styles.reviewRejectBtn, isRejected && styles.reviewRejectActive]}
+                    onPress={() => void patchReview(item.id, 'rejected')}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={[styles.reviewRejectText, isRejected && styles.reviewActionTextActive]}>
+                      Reject
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              );
+            })()}
             <TouchableOpacity onPress={() => deleteRecord(item.id)}>
               <Text style={styles.reviewDelete}>Delete</Text>
             </TouchableOpacity>
@@ -624,8 +650,19 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   reviewLabel: { fontSize: 11, fontWeight: '700', color: premium.textMuted },
-  reviewApprove: { fontSize: 11, fontWeight: '800', color: '#047857' },
-  reviewReject: { fontSize: 11, fontWeight: '800', color: '#B91C1C' },
+  reviewActionBtn: {
+    borderRadius: 6,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  reviewApproveBtn: { backgroundColor: 'rgba(255,255,255,0.55)', borderColor: '#86EFAC' },
+  reviewApproveActive: { backgroundColor: '#047857', borderColor: '#047857' },
+  reviewApproveText: { fontSize: 11, fontWeight: '800', color: '#047857' },
+  reviewRejectBtn: { backgroundColor: 'rgba(255,255,255,0.55)', borderColor: '#FCA5A5' },
+  reviewRejectActive: { backgroundColor: '#DC2626', borderColor: '#DC2626' },
+  reviewRejectText: { fontSize: 11, fontWeight: '800', color: '#B91C1C' },
+  reviewActionTextActive: { color: '#fff' },
   reviewDelete: { fontSize: 11, fontWeight: '800', color: '#64748B' },
   filterRow: {
     flexDirection: 'row',

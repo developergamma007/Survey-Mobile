@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Alert,
   LayoutChangeEvent,
+  PanResponder,
 } from 'react-native';
 import { Audio } from 'expo-av';
 import * as SecureStore from 'expo-secure-store';
@@ -18,6 +19,8 @@ import { claimFieldAudioPlayback, releaseFieldAudioPlayback } from '../helpers/f
 type Props = {
   surveyId: number;
   hasAudio: boolean;
+  /** Survey session length (seconds) until file duration is known. */
+  fallbackDurationSec?: number | null;
 };
 
 function formatTime(ms: number) {
@@ -27,7 +30,7 @@ function formatTime(ms: number) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
+export default function FieldRecordAudioPlayer({ surveyId, hasAudio, fallbackDurationSec = null }: Props) {
   const soundRef = useRef<Audio.Sound | null>(null);
   const loadingRef = useRef(false);
   const localUriRef = useRef<string | null>(null);
@@ -37,6 +40,12 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
   const [durationMs, setDurationMs] = useState(0);
   const [trackWidth, setTrackWidth] = useState(1);
   const [error, setError] = useState(false);
+  const trackWidthRef = useRef(1);
+  const seekToRatioRef = useRef<(ratio: number) => void>(() => {});
+
+  const hintDurationMs =
+    fallbackDurationSec != null && fallbackDurationSec > 0 ? fallbackDurationSec * 1000 : 0;
+  const timelineDurationMs = durationMs > 0 ? durationMs : hintDurationMs;
 
   const pauseSelf = useCallback(async () => {
     const sound = soundRef.current;
@@ -166,22 +175,44 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
     }
   };
 
-  const seekTo = async (ratio: number) => {
+  const seekToRatio = useCallback(async (ratio: number) => {
+    const sound = soundRef.current;
+    if (!sound) return;
     try {
-      let sound = soundRef.current;
-      if (!sound) sound = await ensureLoaded();
       const status = await sound.getStatusAsync();
       if (!status.isLoaded) return;
-      const dur = status.durationMillis ?? 0;
+      const dur = status.durationMillis ?? timelineDurationMs;
       if (dur <= 0) return;
       const clamped = Math.min(1, Math.max(0, ratio));
-      await sound.setPositionAsync(clamped * dur);
-      setPositionMs(clamped * dur);
-      setDurationMs(dur);
+      const nextMs = clamped * dur;
+      await sound.setPositionAsync(nextMs);
+      setPositionMs(nextMs);
+      if (status.durationMillis && status.durationMillis > 0) {
+        setDurationMs(status.durationMillis);
+      }
     } catch {
       /* ignore seek errors */
     }
-  };
+  }, [timelineDurationMs]);
+
+  seekToRatioRef.current = seekToRatio;
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => Boolean(soundRef.current),
+        onMoveShouldSetPanResponder: () => Boolean(soundRef.current),
+        onPanResponderGrant: (e) => {
+          const w = Math.max(trackWidthRef.current, 1);
+          void seekToRatioRef.current(e.nativeEvent.locationX / w);
+        },
+        onPanResponderMove: (e) => {
+          const w = Math.max(trackWidthRef.current, 1);
+          void seekToRatioRef.current(e.nativeEvent.locationX / w);
+        },
+      }),
+    [],
+  );
 
   if (!hasAudio) {
     return (
@@ -191,7 +222,13 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
     );
   }
 
-  const progress = durationMs > 0 ? positionMs / durationMs : 0;
+  const progress = timelineDurationMs > 0 ? positionMs / timelineDurationMs : 0;
+  const totalLabel =
+    durationMs > 0
+      ? formatTime(durationMs)
+      : hintDurationMs > 0
+        ? formatTime(hintDurationMs)
+        : '—';
 
   return (
     <View style={styles.wrap}>
@@ -209,19 +246,28 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio }: Props) {
       <View style={styles.trackCol}>
         <Pressable
           style={styles.track}
-          onLayout={(e: LayoutChangeEvent) => setTrackWidth(e.nativeEvent.layout.width)}
-          onPress={(e) => {
-            void seekTo(e.nativeEvent.locationX / Math.max(trackWidth, 1));
+          onLayout={(e: LayoutChangeEvent) => {
+            const w = e.nativeEvent.layout.width;
+            trackWidthRef.current = w;
+            setTrackWidth(w);
           }}
+          onPress={(e) => {
+            if (!soundRef.current) return;
+            void seekToRatio(e.nativeEvent.locationX / Math.max(trackWidth, 1));
+          }}
+          {...panResponder.panHandlers}
         >
           <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
         </Pressable>
         <Text style={styles.timeText}>
-          {loading ? 'Loading…' : formatTime(positionMs)}
-          {durationMs > 0 ? ` / ${formatTime(durationMs)}` : ''}
+          {loading ? 'Loading…' : `${formatTime(positionMs)} / ${totalLabel}`}
         </Text>
       </View>
-      {error ? <Text style={styles.errorText}>!</Text> : null}
+      {error ? (
+        <Pressable onPress={() => void togglePlay()} hitSlop={8}>
+          <Text style={styles.errorText}>!</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

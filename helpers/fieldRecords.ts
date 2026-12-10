@@ -182,7 +182,19 @@ export function getRecordCellValue(
 }
 
 export function hasSurveyAudio(row: SurveyResponseRow): boolean {
-  return !!(row.has_audio || row.audio_url || row.audio_base64);
+  if (row.has_audio) return true;
+  if (row.audio_url && row.audio_url.trim().length > 0) return true;
+  return Boolean(row.audio_base64 && row.audio_base64.trim().length > 50);
+}
+
+export function surveyDurationSeconds(row: SurveyResponseRow): number | null {
+  const dynamic = parseDynamicAnswers(row.dynamic_answers);
+  const start = dynamic[SURVEY_META_KEYS.startedAt];
+  const end = dynamic[SURVEY_META_KEYS.endedAt];
+  if (!start || !end) return null;
+  const ms = new Date(end).getTime() - new Date(start).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  return ms / 1000;
 }
 
 export function hasGeotag(row: SurveyResponseRow): boolean {

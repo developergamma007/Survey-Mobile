@@ -14,12 +14,18 @@ import { resolveCurrentLocation } from '../../helpers/location';
 import { RadioButtonGroup } from '../../components/RadioButton';
 import CustomDropdown from '../../components/CustomDropdown';
 import { digitsOnly, validateMobileOptional, resolveOthersValue, isOthersSelection } from '../../helpers/validation';
-import { fetchFieldConfig, uploadSurveyAudio, DEFAULT_FIELD_CONFIG, type SurveyFieldConfig } from '../../helpers/surveyApi';
+import {
+    fetchFieldConfig,
+    uploadSurveyAudio,
+    DEFAULT_FIELD_CONFIG,
+    mergeFieldConfig,
+    type SurveyFieldConfig,
+} from '../../helpers/surveyApi';
+import { fetchSurveyBootstrap } from '../../helpers/surveyBootstrapApi';
 import { buildStructuredDynamicAnswers } from '../../helpers/surveyFieldKeys';
 import { buildVoterFormPatch, buildVoterSubtitle, pickVoterValue, type VoterSuggestion } from '../../helpers/voterSearch';
 import * as Linking from 'expo-linking';
 import {
-    findWardByLinkedName,
     parseWardFromUrl,
     resolveInitialWardName,
     validateSurveyorWardScope,
@@ -141,6 +147,9 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
     const [fieldConfig, setFieldConfig] = useState<SurveyFieldConfig>(DEFAULT_FIELD_CONFIG);
     const [linkedWardName, setLinkedWardName] = useState('');
+    const [wardLinkResolved, setWardLinkResolved] = useState(false);
+    const [scopeLoading, setScopeLoading] = useState(true);
+    const [wardResolveError, setWardResolveError] = useState<string | null>(null);
     const [wards, setWards] = useState<Ward[]>([]);
     const [assemblies, setAssemblies] = useState<Array<{ assembly_no: number; assembly_name_en: string | null }>>([]);
     const [booths, setBooths] = useState<Booth[]>([]);
@@ -166,12 +175,21 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     const sf = fieldConfig.surveyorFields;
     const vf = fieldConfig.voterFields;
     const wardFieldEnabled = sf.ward ?? true;
+    const showLockedWardScope =
+        wardFieldEnabled ||
+        Boolean(linkedWardName) ||
+        form.gbaWardId > 0 ||
+        Boolean(form.gbaWard.trim());
+    const linkedScopeBooting = useMemo(
+        () => Boolean(linkedWardName) && scopeLoading,
+        [linkedWardName, scopeLoading],
+    );
     const showVoterSearch = fieldConfig.enableVoterSearch && form.gbaWardId > 0;
 
-    const scopeError = useMemo(
-        () => (wardFieldEnabled ? validateSurveyorWardScope(form, { wardFieldEnabled }) : null),
-        [form, wardFieldEnabled],
-    );
+    const scopeError = useMemo(() => {
+        if (linkedScopeBooting) return null;
+        return showLockedWardScope ? validateSurveyorWardScope(form, { wardFieldEnabled: showLockedWardScope }) : null;
+    }, [form, showLockedWardScope, linkedScopeBooting]);
 
     const boothError = useMemo(
         () =>
@@ -184,8 +202,8 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         [form.pollingStationId, form.pollingStationName, sf.pollingStation, booths.length, useManualBooth, boothsLoading],
     );
 
-    const preStartBlockError = scopeError;
-    const submitBlockError = scopeError || boothError;
+    const preStartBlockError = scopeError || wardResolveError;
+    const submitBlockError = scopeError || boothError || wardResolveError;
 
     const assemblyOptions = useMemo(
         () =>
@@ -327,18 +345,118 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 if (__DEV__) console.warn('Startup location:', err);
             }
         })();
-        fetchAllWards();
-        axios.get(`${API_URL}/api/assemblies`).then((res) => {
-            setAssemblies(Array.isArray(res.data) ? res.data : []);
-        }).catch(() => setAssemblies([]));
-        fetchFieldConfig().then(setFieldConfig);
-        resolveInitialWardName().then(setLinkedWardName);
+        resolveInitialWardName().then((name) => {
+            setLinkedWardName(name);
+            setWardLinkResolved(true);
+            if (!name) setScopeLoading(false);
+        });
         const sub = Linking.addEventListener('url', ({ url }) => {
             const name = parseWardFromUrl(url);
             if (name) setLinkedWardName(name);
         });
         return () => sub.remove();
     }, []);
+
+    useEffect(() => {
+        if (!wardLinkResolved || linkedWardName) return;
+        fetchAllWards();
+        axios
+            .get(`${API_URL}/api/assemblies`)
+            .then((res) => {
+                setAssemblies(Array.isArray(res.data) ? res.data : []);
+            })
+            .catch(() => setAssemblies([]));
+        fetchFieldConfig().then(setFieldConfig);
+    }, [wardLinkResolved, linkedWardName]);
+
+    useEffect(() => {
+        if (!linkedWardName) return;
+
+        let cancelled = false;
+        const loadScope = async () => {
+            setScopeLoading(true);
+            setWardResolveError(null);
+            setBoothsLoading(true);
+            try {
+                const data = await fetchSurveyBootstrap(linkedWardName);
+                if (cancelled) return;
+
+                if (!data.ward?.ward_name_en) {
+                    setWardResolveError(
+                        `Could not match ward "${linkedWardName}". Use the survey link from Survey Flow → Copy Link.`,
+                    );
+                    setForm((prev) => ({
+                        ...prev,
+                        gbaWard: linkedWardName,
+                        gbaWardId: 0,
+                        assembly: '',
+                        assemblyNo: 0,
+                    }));
+                    setWards([]);
+                    setAssemblies([]);
+                    setBooths([]);
+                    setDynamicQuestions([]);
+                    fetchFieldConfig().then(setFieldConfig);
+                    return;
+                }
+
+                const ward = data.ward;
+                const assemblyName =
+                    data.assembly?.assembly_name_en?.trim() ||
+                    (ward.assembly_no ? `Assembly ${ward.assembly_no}` : '');
+                const assemblyNo = data.assembly?.assembly_no ?? ward.assembly_no ?? 0;
+
+                setWards([
+                    {
+                        id: ward.id,
+                        ward_name_en: ward.ward_name_en ?? linkedWardName,
+                        ward_name_local: '',
+                        assembly_no: ward.assembly_no,
+                    },
+                ]);
+                setAssemblies(
+                    data.assembly
+                        ? [{ assembly_no: data.assembly.assembly_no, assembly_name_en: data.assembly.assembly_name_en }]
+                        : [],
+                );
+                setBooths(
+                    data.booths.map((b) => ({
+                        id: b.id,
+                        ward_id: b.ward_id,
+                        booth_no: b.booth_no,
+                        booth_add_en: b.booth_add_en,
+                    })),
+                );
+                setDynamicQuestions(Array.isArray(data.questions) ? data.questions : []);
+                setFieldConfig(mergeFieldConfig(data.form_config));
+                setForm((prev) => ({
+                    ...prev,
+                    gbaWard: ward.ward_name_en ?? linkedWardName,
+                    gbaWardId: ward.id,
+                    assembly: assemblyName,
+                    assemblyNo: assemblyNo ?? 0,
+                    pollingStationName: '',
+                    pollingStationId: 0,
+                    pollingStationNumber: '',
+                    dynamicAnswers: {},
+                }));
+            } catch {
+                if (!cancelled) {
+                    setWardResolveError('Could not load ward and assembly. Check your connection and try again.');
+                }
+            } finally {
+                if (!cancelled) {
+                    setScopeLoading(false);
+                    setBoothsLoading(false);
+                }
+            }
+        };
+
+        void loadScope();
+        return () => {
+            cancelled = true;
+        };
+    }, [linkedWardName]);
 
     const fetchAllWards = async () => {
         try {
@@ -360,39 +478,20 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     }, [audioRecorder]);
 
     useEffect(() => {
-        if (!linkedWardName || wards.length === 0) return;
-        const ward = findWardByLinkedName(wards, linkedWardName);
-        if (!ward) return;
-        const assemblyRow = assemblies.find((item) => item.assembly_no === ward.assembly_no);
-        const assemblyName = assemblyRow?.assembly_name_en?.trim() || (ward.assembly_no ? `Assembly ${ward.assembly_no}` : '');
-        setForm(prev => ({
-            ...prev,
-            gbaWard: ward.ward_name_en,
-            gbaWardId: ward.id,
-            assembly: assemblyName,
-            assemblyNo: ward.assembly_no ?? 0,
-            pollingStationName: '',
-            pollingStationId: 0,
-            pollingStationNumber: '',
-            dynamicAnswers: {},
-        }));
-        fetchFieldConfig(ward.assembly_no, ward.id).then(setFieldConfig);
-    }, [linkedWardName, wards, assemblies]);
-
-    useEffect(() => {
         if (!form.gbaWardId) {
-            setBooths([]);
-            setDynamicQuestions([]);
-            // Reset to global field config when ward is deselected
-            fetchFieldConfig().then(setFieldConfig);
+            if (!linkedWardName) {
+                setBooths([]);
+                setDynamicQuestions([]);
+                fetchFieldConfig().then(setFieldConfig);
+            }
             return;
         }
+        if (linkedWardName) return;
         fetchBooths(form.gbaWardId);
-        const selectedWard = wards.find(w => w.id === form.gbaWardId);
+        const selectedWard = wards.find((w) => w.id === form.gbaWardId);
         if (selectedWard?.ward_name_en) fetchDynamicQuestions(selectedWard.ward_name_en);
-        // Reload field visibility scoped to the selected ward's assembly + ward
         fetchFieldConfig(selectedWard?.assembly_no, form.gbaWardId).then(setFieldConfig);
-    }, [form.gbaWardId, wards]);
+    }, [form.gbaWardId, wards, linkedWardName]);
 
     const fetchDynamicQuestions = async (wardName: string) => {
         try {
@@ -698,7 +797,39 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     };
 
     const renderWardAssemblyPickers = () => {
+        if (!showLockedWardScope && !wardFieldEnabled) return null;
+
+        if (showLockedWardScope && (linkedWardName || form.gbaWardId > 0)) {
+            return (
+                <>
+                    <Text style={styles.label}>Assembly</Text>
+                    <View style={styles.readOnlyFieldWrap}>
+                        <TextInput
+                            style={[styles.input, styles.inputReadOnly]}
+                            value={form.assembly || (linkedScopeBooting ? 'Loading assembly…' : '')}
+                            editable={false}
+                            placeholder={linkedWardName ? 'Loading assembly…' : '—'}
+                        />
+                        <Ionicons name="lock-closed" size={16} color="#94A3B8" style={styles.readOnlyIcon} />
+                    </View>
+                    <Text style={styles.label}>Ward</Text>
+                    <View style={styles.readOnlyFieldWrap}>
+                        <TextInput
+                            style={[styles.input, styles.inputReadOnly]}
+                            value={form.gbaWard || linkedWardName}
+                            editable={false}
+                        />
+                        <Ionicons name="lock-closed" size={16} color="#94A3B8" style={styles.readOnlyIcon} />
+                    </View>
+                    {wardResolveError ? (
+                        <Text style={styles.wardResolveWarn}>{wardResolveError}</Text>
+                    ) : null}
+                </>
+            );
+        }
+
         if (!wardFieldEnabled) return null;
+
         return (
             <>
                 <CustomDropdown
@@ -722,12 +853,6 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     value={form.gbaWardId || ''}
                     onChange={selectWardById}
                 />
-                {scopeError ? (
-                    <View style={styles.scopeErrorBanner}>
-                        <Ionicons name="alert-circle" size={18} color="#B91C1C" />
-                        <Text style={styles.scopeErrorText}>{scopeError}</Text>
-                    </View>
-                ) : null}
             </>
         );
     };
@@ -771,6 +896,8 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                             <Ionicons name="alert-circle" size={18} color="#B91C1C" />
                             <Text style={styles.scopeErrorText}>{preStartBlockError}</Text>
                         </View>
+                    ) : linkedScopeBooting ? (
+                        <Text style={styles.scopeLoadingHint}>Loading ward and assembly from your survey link…</Text>
                     ) : null}
                     <TouchableOpacity
                         style={[styles.startButton, (isStarting || preStartBlockError) && styles.buttonDisabled]}
@@ -779,6 +906,10 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     >
                         {isStarting ? <ActivityIndicator size="large" color="white" /> : <Text style={styles.startText}>Start Survey</Text>}
                     </TouchableOpacity>
+                    <Text style={styles.preStartHelperTitle}>Ready to collect data?</Text>
+                    <Text style={styles.preStartHelperSub}>
+                        Confirm assembly and ward, then start. Choose your polling station in the form after you start. GPS and audio begin when you tap Start.
+                    </Text>
                     <View style={styles.entryCountBadge}>
                         <Ionicons name="checkmark-done-outline" size={16} color="#047857" />
                         <Text style={styles.entryCountText}>Your completed survey entries: <Text style={styles.entryCountValue}>{mySurveyEntryCount ?? '...'}</Text></Text>
@@ -1138,12 +1269,6 @@ const styles = StyleSheet.create({
     },
     scopeErrorText: { flex: 1, fontSize: 13, fontWeight: '600', color: '#B91C1C', lineHeight: 18 },
     buttonDisabled: { opacity: 0.45 },
-    disabledButton: { backgroundColor: '#a0c4ff' },
-    submitText: { color: 'white', fontWeight: 'bold', fontSize: 18 },
-    startContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 80 },
-    startButton: { backgroundColor: '#34C759', padding: 40, borderRadius: 100, width: 220, height: 220, justifyContent: 'center', alignItems: 'center', elevation: 12 },
-    startText: { color: 'white', fontWeight: 'bold', fontSize: 26, textAlign: 'center' },
-    wardHint: { fontSize: 14, color: '#94a3b8', fontStyle: 'italic', lineHeight: 20, marginBottom: 8 },
     linkButton: { marginBottom: 10 },
     linkButtonText: { color: '#4338ca', fontWeight: '700', fontSize: 14 },
     gpsText: { fontSize: 12, color: '#4338ca', marginBottom: 8, fontWeight: '600' },
@@ -1158,4 +1283,30 @@ const styles = StyleSheet.create({
     },
     voterSuggestionName: { fontSize: 15, fontWeight: '700', color: '#1e293b' },
     voterSuggestionMeta: { fontSize: 12, color: '#64748b', marginTop: 4 },
+    scopeLoadingHint: {
+        fontSize: 12,
+        fontWeight: '500',
+        color: '#64748b',
+        marginBottom: 12,
+        maxWidth: 360,
+        textAlign: 'center',
+    },
+    wardResolveWarn: { fontSize: 12, fontWeight: '600', color: '#B45309', marginBottom: 8 },
+    preStartHelperTitle: {
+        marginTop: 18,
+        fontSize: 15,
+        fontWeight: '800',
+        color: '#334155',
+        textAlign: 'center',
+    },
+    preStartHelperSub: {
+        marginTop: 6,
+        fontSize: 9,
+        lineHeight: 13,
+        fontWeight: '500',
+        color: '#64748b',
+        textAlign: 'center',
+        maxWidth: 320,
+        paddingHorizontal: 8,
+    },
 });
