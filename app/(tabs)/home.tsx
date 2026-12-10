@@ -730,8 +730,11 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     candidatePriority1: '',
                     candidatePriority2: '',
                     candidatePriority3: '',
-                    gbaWardId: 0,
+                    // Retain the mandatory assembly and linked ward for the
+                    // next entry instead of waiting for a fresh bootstrap.
                     pollingStationId: 0,
+                    pollingStationName: '',
+                    pollingStationNumber: '',
                     dynamicAnswers: {},
                 }));
                 setSelectedVoter(null);
