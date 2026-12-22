@@ -22,6 +22,8 @@ import { buildUsernameCandidates, requestToken } from '../helpers/auth';
 import { requestSurveyorLogin } from '../helpers/surveyorAuth';
 import { fetchSurveyorProfile, saveCachedProfile } from '../helpers/surveyorSession';
 import { isResponsesAdmin } from '../helpers/adminUsers';
+import SurveyorScopePicker from './SurveyorScopePicker';
+import { saveSurveyorFieldScope, type SurveyorFieldScope } from '../helpers/surveyorScope';
 
 const L = premium.login;
 
@@ -42,6 +44,7 @@ export default function PulseSyncLoginScreen({
   const [mode, setMode] = useState<LoginMode>(initialMode);
   const [surveyorName, setSurveyorName] = useState('');
   const [surveyorNumber, setSurveyorNumber] = useState('');
+  const [fieldScope, setFieldScope] = useState<SurveyorFieldScope | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -52,10 +55,14 @@ export default function PulseSyncLoginScreen({
   const canSubmit = useMemo(() => {
     if (loggingIn) return false;
     if (isSurveyor) {
-      return surveyorName.trim().length > 0 && digitsOnly(surveyorNumber).length >= 10;
+      return (
+        surveyorName.trim().length > 0 &&
+        digitsOnly(surveyorNumber).length >= 10 &&
+        Boolean(fieldScope?.assemblyNo && fieldScope?.wardId)
+      );
     }
     return username.trim().length > 0 && password.length > 0;
-  }, [loggingIn, isSurveyor, surveyorName, surveyorNumber, username, password]);
+  }, [loggingIn, isSurveyor, surveyorName, surveyorNumber, username, password, fieldScope]);
 
   const finishLogin = async (token: string) => {
     const userProfile = await fetchSurveyorProfile(token);
@@ -82,6 +89,10 @@ export default function PulseSyncLoginScreen({
       Alert.alert('Error', 'Please enter a valid 10-digit surveyor number');
       return;
     }
+    if (!fieldScope?.assemblyNo || !fieldScope.wardId) {
+      Alert.alert('Error', 'Please select assembly and ward');
+      return;
+    }
 
     setLoggingIn(true);
     try {
@@ -96,8 +107,10 @@ export default function PulseSyncLoginScreen({
         return;
       }
 
+      await saveSurveyorFieldScope(fieldScope);
       setSurveyorName('');
       setSurveyorNumber('');
+      setFieldScope(null);
       await finishLogin(result.token);
     } catch (error: unknown) {
       const message =
@@ -156,7 +169,7 @@ export default function PulseSyncLoginScreen({
   const tagline = isSurveyor ? 'Field Survey Sign In' : 'Admin Console Sign In';
   const welcome = isSurveyor ? 'Welcome' : 'Welcome back';
   const cardSub = isSurveyor
-    ? 'Enter your surveyor name and number. These will auto-fill on the survey form.'
+    ? 'Enter your name, number, assembly, and ward. These stay set for every survey until you log out.'
     : 'Sign in with your admin email and password to access the console.';
 
   return (
@@ -251,6 +264,8 @@ export default function PulseSyncLoginScreen({
                     maxLength={10}
                   />
                 </View>
+
+                <SurveyorScopePicker value={fieldScope} onChange={setFieldScope} />
               </>
             ) : (
               <>
@@ -329,8 +344,8 @@ export default function PulseSyncLoginScreen({
           ) : null}
 
           <Text style={styles.fieldNote}>
-            Surveyor sessions stay signed in until you log out. Name and mobile remain editable on
-            each survey.
+            Surveyor sessions stay signed in until you log out. Assembly and ward stay locked for
+            every survey in this session.
           </Text>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -418,15 +433,15 @@ const styles = StyleSheet.create({
   },
   loginCard: {
     backgroundColor: L.cardBg,
-    borderRadius: premium.radius.lg,
+    borderRadius: 24,
     padding: 24,
     borderWidth: 1,
-    borderColor: L.cardBorder,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 16 },
-    shadowOpacity: 0.28,
+    borderColor: 'rgba(15, 23, 42, 0.08)',
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 18 },
+    shadowOpacity: 0.32,
     shadowRadius: 28,
-    elevation: 10,
+    elevation: 16,
   },
   modeToggle: {
     flexDirection: 'row',

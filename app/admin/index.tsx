@@ -27,7 +27,7 @@ import VolunteerAnalysisPanel from '../../components/admin/VolunteerAnalysisPane
 import AdminsPanel from '../../components/admin/AdminsPanel';
 import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 
-const VALID_TABS = new Set<AdminTab>(['insights', 'list', 'questions', 'fields', 'users', 'admins', 'volunteer-analysis']);
+const VALID_TABS = new Set<AdminTab>(['insights', 'list', 'deleted', 'questions', 'fields', 'users', 'admins', 'volunteer-analysis']);
 
 const TABS_NEEDING_FULL_RESPONSES: AdminTab[] = ['insights', 'volunteer-analysis'];
 const FIELD_SUPERVISOR_TABS = new Set<AdminTab>(['list', 'volunteer-analysis']);
@@ -99,13 +99,15 @@ export default function AdminDashboard() {
     try {
       const token = await SecureStore.getItemAsync('token');
       if (!token) return;
-      setResponses(await fetchAllSurveyResponsesForAnalytics(token));
+      setResponses(
+        await fetchAllSurveyResponsesForAnalytics(token, activeTab === 'insights' ? 'insights' : 'active'),
+      );
     } catch {
       setError('Error loading survey responses');
     } finally {
       setResponsesLoading(false);
     }
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     if (!TABS_NEEDING_FULL_RESPONSES.includes(activeTab)) return;
@@ -195,6 +197,9 @@ export default function AdminDashboard() {
                 <InsightsPanel data={responses} />
               ))}
             {activeTab === 'list' && <FieldRecordsPanel adminProfile={adminProfile} />}
+            {activeTab === 'deleted' && !supervisorView ? (
+              <FieldRecordsPanel adminProfile={adminProfile} deletedOnly />
+            ) : null}
             {activeTab === 'questions' && !supervisorView ? <SurveyFlowPanel adminProfile={adminProfile} /> : null}
             {activeTab === 'fields' && !supervisorView ? <FormFieldsPanel adminProfile={adminProfile} /> : null}
             {activeTab === 'users' && !supervisorView ? <UsersPanel /> : null}

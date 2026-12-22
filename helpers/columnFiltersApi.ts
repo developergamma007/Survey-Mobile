@@ -24,6 +24,7 @@ export function buildFieldRecordsFilterParams(options: {
   durMin?: string;
   durMax?: string;
   columnFilters?: ColumnFiltersState;
+  recordSet?: 'active' | 'deleted' | 'insights';
 }): URLSearchParams {
   const ward = wardSelectionToApi(options.selectedWard ?? '');
   const params = new URLSearchParams();
@@ -37,6 +38,9 @@ export function buildFieldRecordsFilterParams(options: {
   if (dMax != null) params.set('dur_max', String(dMax));
   const cf = serializeColumnFilters(options.columnFilters);
   if (cf) params.set('column_filters', cf);
+  if (options.recordSet && options.recordSet !== 'active') {
+    params.set('record_set', options.recordSet);
+  }
   return params;
 }
 
@@ -52,6 +56,7 @@ export async function fetchFieldRecordsColumnValues(
     durMin?: string;
     durMax?: string;
     columnFilters: ColumnFiltersState;
+    recordSet?: 'active' | 'deleted' | 'insights';
   },
 ): Promise<ColumnValuesPage> {
   const params = buildFieldRecordsFilterParams(args);

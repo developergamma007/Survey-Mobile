@@ -95,8 +95,12 @@ function sortRows(rows: AggregateRow[], option: SortOption) {
 
 function formatDate(value: string | null) {
   if (!value) return 'No submissions';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'No submissions' : date.toLocaleString();
+  const raw = value.trim();
+  const hasZone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+  const date = new Date(hasZone ? raw : `${raw.replace(' ', 'T')}Z`);
+  return Number.isNaN(date.getTime())
+    ? 'No submissions'
+    : date.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true });
 }
 
 function matchesScope(value: string | null | undefined, scope: string) {
@@ -450,10 +454,10 @@ export default function VolunteerAnalysisPanel({
         />
       ) : null}
     </View> : <View style={styles.mapCard}>
-      <View style={styles.mapHeader}><View><Text style={styles.sectionTitle}>Captured location coverage</Text><Text style={styles.mapSub}>Tap a marker for respondent and surveyor details.</Text></View><TouchableOpacity onPress={onRefresh} style={styles.refresh}><Ionicons name="refresh-outline" size={16} color="#4338CA" /><Text style={styles.refreshText}>Refresh</Text></TouchableOpacity></View>
+      <View style={styles.mapHeader}><View><Text style={styles.sectionTitle}>Captured location coverage</Text><Text style={styles.mapSub}>Tap a marker for respondent, surveyor, and booth details.</Text></View><TouchableOpacity onPress={onRefresh} style={styles.refresh}><Ionicons name="refresh-outline" size={16} color="#4338CA" /><Text style={styles.refreshText}>Refresh</Text></TouchableOpacity></View>
       <View style={styles.legend}><Legend color="#D946EF" label="Male" /><Legend color="#FB7185" label="Female" /><Legend color="#64748B" label="Other / not recorded" /></View>
       {gpsRows.length ? <MapView key={`coverage-${assembly}-${ward}-${gpsRows.map((row) => row.id).join('-')}`} style={styles.map} provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined} initialRegion={mapRegion(gpsRows)}>
-        {gpsRows.map((row) => <Marker key={row.id} coordinate={{ latitude: row.latitude as number, longitude: row.longitude as number }} pinColor={genderColor(row.interviewer_gender)}><Callout><View style={styles.callout}><Text style={styles.calloutTitle}>{text(row.interviewer_name, 'Unnamed respondent')}</Text><Text style={styles.calloutText}>Surveyor: {text(row.surveyor_name, 'Unassigned surveyor')}</Text><Text style={styles.calloutText}>Assembly: {text(row.assembly, 'Unassigned assembly')}</Text><Text style={styles.calloutText}>Ward: {text(row.gba_ward, 'Unassigned ward')}</Text><Text style={styles.calloutText}>GPS: {(row.latitude as number).toFixed(5)}, {(row.longitude as number).toFixed(5)}</Text></View></Callout></Marker>)}
+        {gpsRows.map((row) => <Marker key={row.id} coordinate={{ latitude: row.latitude as number, longitude: row.longitude as number }} pinColor={genderColor(row.interviewer_gender)}><Callout><View style={styles.callout}><Text style={styles.calloutTitle}>{text(row.interviewer_name, 'Unnamed respondent')}</Text><Text style={styles.calloutText}>Surveyor: {text(row.surveyor_name, 'Unassigned surveyor')}</Text><Text style={styles.calloutText}>Assembly: {text(row.assembly, 'Unassigned assembly')}</Text><Text style={styles.calloutText}>Ward: {text(row.gba_ward, 'Unassigned ward')}</Text><Text style={styles.calloutText}>Booth: {[row.polling_station_number, row.polling_station_name].map((part) => (part || '').trim()).filter(Boolean).join(' — ') || 'Booth not recorded'}</Text><Text style={styles.calloutText}>GPS: {(row.latitude as number).toFixed(5)}, {(row.longitude as number).toFixed(5)}</Text></View></Callout></Marker>)}
       </MapView> : <EmptyState label="No GPS-tagged survey responses for this selection." />}
     </View>}
   </ScrollView>;

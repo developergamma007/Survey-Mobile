@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { API_URL } from '../constants/config';
 import type { SurveyFieldConfig } from './surveyApi';
+import { cacheBootstrap, loadCachedBootstrap } from './surveyScopeCache';
 
 export type SurveyBootstrapWard = {
   id: number;
@@ -24,6 +25,7 @@ export type SurveyBootstrapQuestion = {
   id: number;
   text: string;
   options: string;
+  sort_order?: number | null;
 };
 
 export type SurveyBootstrapPayload = {
@@ -35,9 +37,16 @@ export type SurveyBootstrapPayload = {
 };
 
 export async function fetchSurveyBootstrap(wardLink: string): Promise<SurveyBootstrapPayload> {
-  const res = await axios.get<SurveyBootstrapPayload>(`${API_URL}/api/survey-bootstrap`, {
-    params: { ward: wardLink },
-    timeout: 60000,
-  });
-  return res.data;
+  try {
+    const res = await axios.get<SurveyBootstrapPayload>(`${API_URL}/api/survey-bootstrap`, {
+      params: { ward: wardLink },
+      timeout: 60000,
+    });
+    await cacheBootstrap(wardLink, res.data);
+    return res.data;
+  } catch (error) {
+    const cached = await loadCachedBootstrap(wardLink);
+    if (cached) return cached;
+    throw error;
+  }
 }

@@ -4,7 +4,7 @@ export const layoutStyles = {
     root: {
         flex: 1,
         width: '100%' as const,
-        backgroundColor: '#f5f5f7',
+        backgroundColor: '#e8eef5',
     },
     scrollContent: {
         paddingHorizontal: SCREEN_PADDING,

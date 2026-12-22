@@ -35,6 +35,7 @@ type Props = {
   reviewStatus?: string;
   durMin?: string;
   durMax?: string;
+  recordSet?: 'active' | 'deleted' | 'insights';
 };
 
 function displayValue(value: string): string {
@@ -53,6 +54,7 @@ export default function ColumnFilterModal({
   reviewStatus = 'all',
   durMin = '',
   durMax = '',
+  recordSet = 'active',
   columnFilters,
 }: Props) {
   const [search, setSearch] = useState('');
@@ -90,6 +92,7 @@ export default function ColumnFilterModal({
               durMin,
               durMax,
               columnFilters: filters,
+              recordSet,
             }));
         const page = await loader(columnKey, search.trim(), nextOffset, 40, columnFilters);
         setTotal(page.total);
@@ -99,7 +102,7 @@ export default function ColumnFilterModal({
         setLoading(false);
       }
     },
-    [columnKey, search, selectedWard, reviewStatus, durMin, durMax, columnFilters],
+    [columnKey, search, selectedWard, reviewStatus, durMin, durMax, columnFilters, recordSet],
   );
 
   useEffect(() => {

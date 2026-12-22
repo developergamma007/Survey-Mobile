@@ -1,5 +1,7 @@
 /** Field Records helpers — aligned with Survey-WebSite surveyFieldKeys.ts */
 
+import { formatStoredAnswer } from './surveyText';
+
 export type SurveyResponseRow = {
   id: number;
   assembly: string | null;
@@ -149,24 +151,10 @@ export function getRecordCellValue(
     return dynamic.voter_of_constituency;
   }
 
-  if (dynamic[columnKey]) {
+    if (dynamic[columnKey]) {
     const value = dynamic[columnKey];
     if (value.startsWith('{') || value.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(value);
-        if (Array.isArray(parsed)) {
-          return parsed
-            .map((entry) =>
-              typeof entry === 'object' && entry
-                ? Object.values(entry as Record<string, string>).filter(Boolean).join(', ')
-                : String(entry)
-            )
-            .filter(Boolean)
-            .join(' | ');
-        }
-      } catch {
-        /* use raw */
-      }
+      return formatStoredAnswer(value) || value;
     }
     return value;
   }

@@ -80,6 +80,7 @@ export type FetchResponsesOptions = {
   all?: boolean;
   /** Lighter payload for Insights + Volunteer (omit audio). Do not use for CSV export. */
   slim?: boolean;
+  recordSet?: 'active' | 'deleted' | 'insights';
 };
 
 export async function fetchSurveyResponsesPage(
@@ -98,6 +99,9 @@ export async function fetchSurveyResponsesPage(
   }
   if (options.slim) {
     params.set('slim', '1');
+  }
+  if (options.recordSet && options.recordSet !== 'active') {
+    params.set('record_set', options.recordSet);
   }
   const limit = options.limit ?? 50;
   const offset = options.offset ?? 0;
@@ -127,10 +131,12 @@ export async function fetchAllSurveyResponsesForExport(
 /** Insights / Volunteer analysis — faster `slim=1` bundle. */
 export async function fetchAllSurveyResponsesForAnalytics(
   token: string,
+  recordSet: 'active' | 'insights' = 'active',
 ): Promise<SurveyResponseRow[]> {
   const page = await fetchSurveyResponsesPage(token, {
     all: true,
     slim: true,
+    recordSet,
   });
   return page.items;
 }

@@ -16,9 +16,17 @@ import axios from 'axios';
 import { API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
-import { parseQuestionConfig, serializeChoiceQuestion } from '../../helpers/surveyText';
+import {
+  parseQuestionConfig,
+  serializeQuestionConfig,
+  sortQuestionsByGivenOrder,
+  questionHasChoice,
+  questionHasText,
+  questionChoiceOptions,
+  questionTextFields,
+} from '../../helpers/surveyText';
 import type { SurveyorProfile } from '../../helpers/surveyorSession';
-import { filterWardsForAdmin } from '../../helpers/adminAssemblyScope';
+import { filterAssembliesForAdmin, filterWardsForAdmin } from '../../helpers/adminAssemblyScope';
 import * as SecureStore from 'expo-secure-store';
 
 interface Ward {
@@ -27,13 +35,23 @@ interface Ward {
   assembly_no?: number | null;
 }
 
+interface AssemblyRow {
+  assembly_no: number;
+  assembly_name_en: string | null;
+}
+
 interface Question {
   text: string;
+  useChoice: boolean;
+  useText: boolean;
   options: string[];
+  fieldLabels: string[];
 }
 
 export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: SurveyorProfile | null }) {
   const [wards, setWards] = useState<Ward[]>([]);
+  const [assemblies, setAssemblies] = useState<AssemblyRow[]>([]);
+  const [selectedAssemblyNo, setSelectedAssemblyNo] = useState<number | null>(null);
   const [boothImporting, setBoothImporting] = useState(false);
   const [selectedWard, setSelectedWard] = useState<Ward | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -43,7 +61,128 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
 
   useEffect(() => {
     fetchWards();
+    fetchAssemblies();
   }, []);
+
+  const fetchAssemblies = async () => {
+    try {
+      const res = await axios.get(`${API_URL}/api/assemblies`);
+      if (Array.isArray(res.data)) setAssemblies(filterAssembliesForAdmin(res.data, adminProfile));
+    } catch {
+      setAssemblies([]);
+    }
+  };
+
+  const deleteSelectedAssembly = () => {
+    if (selectedAssemblyNo == null) {
+      Alert.alert('Delete assembly', 'Select an assembly first.');
+      return;
+    }
+    const assembly = assemblies.find((row) => row.assembly_no === selectedAssemblyNo);
+    const label = assembly?.assembly_name_en?.trim() || `Assembly ${selectedAssemblyNo}`;
+    Alert.alert(
+      'Delete assembly',
+      `Delete "${label}" (${selectedAssemblyNo})? Its wards, booths, and questions will be removed. Linked survey responses will move to Unassigned.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Continue',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              'Re-confirm delete',
+              `This permanently deletes assembly ${selectedAssemblyNo}. Tap Delete again to confirm.`,
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Delete',
+                  style: 'destructive',
+                  onPress: async () => {
+                    try {
+                      const token = await SecureStore.getItemAsync('token');
+                      if (!token) throw new Error('Not signed in');
+                      await axios.delete(`${API_URL}/api/assemblies/${selectedAssemblyNo}`, {
+                        headers: { Authorization: `Bearer ${token}` },
+                      });
+                      setSelectedAssemblyNo(null);
+                      await fetchAssemblies();
+                      await fetchWards();
+                      Alert.alert('Delete assembly', 'Assembly deleted.');
+                    } catch (e: unknown) {
+                      const message = axios.isAxiosError(e)
+                        ? String(e.response?.data?.detail || 'Could not delete assembly')
+                        : 'Could not delete assembly';
+                      Alert.alert('Delete assembly', message);
+                    }
+                  },
+                },
+              ],
+            );
+          },
+        },
+      ],
+    );
+  };
+
+  const deleteSelectedAssemblyAudio = () => {
+    if (selectedAssemblyNo == null) {
+      Alert.alert('Delete audio', 'Select an assembly first.');
+      return;
+    }
+    const assembly = assemblies.find((row) => row.assembly_no === selectedAssemblyNo);
+    const label = assembly?.assembly_name_en?.trim() || `Assembly ${selectedAssemblyNo}`;
+    Alert.alert(
+      'Delete audio',
+      `Delete survey audio for "${label}"? Answers stay. Do this after the report is submitted.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Continue',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              'Re-confirm',
+              `This removes audio for assembly ${selectedAssemblyNo}. Tap Delete again to confirm.`,
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Delete',
+                  style: 'destructive',
+                  onPress: async () => {
+                    try {
+                      const token = await SecureStore.getItemAsync('token');
+                      if (!token) throw new Error('Not signed in');
+                      const preview = await axios.get(
+                        `${API_URL}/api/assemblies/${selectedAssemblyNo}/audio-delete-preview`,
+                        { headers: { Authorization: `Bearer ${token}` } },
+                      );
+                      const count = Number(preview.data?.audio_count || 0);
+                      if (count === 0) {
+                        Alert.alert('Delete audio', 'No survey audio left for this assembly.');
+                        return;
+                      }
+                      const res = await axios.delete(`${API_URL}/api/assemblies/${selectedAssemblyNo}/audio`, {
+                        headers: { Authorization: `Bearer ${token}` },
+                      });
+                      Alert.alert(
+                        'Delete audio',
+                        `Deleted audio for ${res.data?.audio_deleted ?? count} survey(s). Answers were kept.`,
+                      );
+                    } catch (e: unknown) {
+                      const message = axios.isAxiosError(e)
+                        ? String(e.response?.data?.detail || 'Could not delete audio')
+                        : 'Could not delete audio';
+                      Alert.alert('Delete audio', message);
+                    }
+                  },
+                },
+              ],
+            );
+          },
+        },
+      ],
+    );
+  };
 
   const fetchWards = async () => {
     setLoading(true);
@@ -63,11 +202,16 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
       const res = await axios.get(`${API_URL}/api/wards/${encodeURIComponent(wardName)}/questions`);
       if (Array.isArray(res.data)) {
         setQuestions(
-          res.data.map((q: { text: string; options?: string }) => {
+          sortQuestionsByGivenOrder(res.data as Array<{ id?: number; sort_order?: number | null; text: string; options?: string }>).map((q) => {
             const config = parseQuestionConfig(q.options);
+            const useChoice = questionHasChoice(config);
+            const useText = questionHasText(config);
             return {
               text: q.text,
-              options: config.type === 'choice' ? config.options : [],
+              useChoice,
+              useText,
+              options: useChoice ? (questionChoiceOptions(config).length ? questionChoiceOptions(config) : ['']) : [],
+              fieldLabels: useText ? questionTextFields(config) : [],
             };
           })
         );
@@ -146,10 +290,16 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
         `${API_URL}/api/wards/${encodeURIComponent(selectedWard.ward_name_en)}/questions`,
         questions.map((question) => ({
           text: question.text,
-          options: serializeChoiceQuestion(question.options),
+          options: serializeQuestionConfig(
+            question.useChoice,
+            question.useText,
+            question.options,
+            question.fieldLabels,
+          ),
         }))
       );
       Alert.alert('Success', 'Questions saved successfully');
+      fetchQuestions(selectedWard.ward_name_en);
     } catch {
       Alert.alert('Error', 'Failed to save questions');
     } finally {
@@ -187,6 +337,35 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
                 <Text style={styles.primaryBtnText}>Create Ward</Text>
               </TouchableOpacity>
             </View>
+
+            <Text style={styles.sectionTitle}>Delete assembly</Text>
+            <Text style={styles.boothHint}>Select one assembly, then confirm twice before it is removed.</Text>
+            {assemblies.map((assembly) => {
+              const active = selectedAssemblyNo === assembly.assembly_no;
+              return (
+                <TouchableOpacity
+                  key={assembly.assembly_no}
+                  style={[styles.wardCard, active && styles.assemblyCardActive]}
+                  onPress={() => setSelectedAssemblyNo(assembly.assembly_no)}
+                >
+                  <Text style={styles.wardName}>
+                    {assembly.assembly_name_en || `Assembly ${assembly.assembly_no}`} ({assembly.assembly_no})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+            <TouchableOpacity style={styles.deleteAssemblyBtn} onPress={deleteSelectedAssembly}>
+              <Text style={styles.deleteAssemblyBtnText}>
+                {selectedAssemblyNo != null ? `Delete assembly ${selectedAssemblyNo}` : 'Delete assembly'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.deleteAudioBtn} onPress={deleteSelectedAssemblyAudio}>
+              <Text style={styles.deleteAudioBtnText}>
+                {selectedAssemblyNo != null
+                  ? `Delete audio for assembly ${selectedAssemblyNo}`
+                  : 'Delete audio for assembly'}
+              </Text>
+            </TouchableOpacity>
 
             <Text style={styles.sectionTitle}>Select Ward to Manage Questions</Text>
             {scopedWards.map((ward) => (
@@ -240,55 +419,139 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
                   value={q.text}
                   onChangeText={(text) => {
                     const next = [...questions];
-                    next[qIndex].text = text;
+                    next[qIndex] = { ...next[qIndex], text };
                     setQuestions(next);
                   }}
                   placeholder="Type your question here..."
                   placeholderTextColor={premium.textLight}
                   multiline
                 />
-                <Text style={styles.optionsLabel}>Options</Text>
-                {q.options.map((opt, oIndex) => (
-                  <View key={oIndex} style={styles.optionRow}>
-                    <TextInput
-                      style={styles.optionInput}
-                      value={opt}
-                      onChangeText={(text) => {
-                        const next = [...questions];
-                        next[qIndex].options[oIndex] = text;
-                        setQuestions(next);
-                      }}
-                      placeholder={`Option ${oIndex + 1}`}
-                      placeholderTextColor={premium.textLight}
-                    />
+                <View style={styles.typeRow}>
+                  <TouchableOpacity
+                    style={[styles.typePill, q.useChoice && styles.typePillActive]}
+                    onPress={() => {
+                      const nextChoice = !q.useChoice;
+                      if (!nextChoice && !q.useText) return;
+                      const next = [...questions];
+                      next[qIndex] = {
+                        ...q,
+                        useChoice: nextChoice,
+                        options: nextChoice ? (q.options.length ? q.options : ['']) : q.options,
+                      };
+                      setQuestions(next);
+                    }}
+                  >
+                    <Text style={[styles.typePillText, q.useChoice && styles.typePillTextActive]}>Multiple Choice</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.typePill, q.useText && styles.typePillActive]}
+                    onPress={() => {
+                      const nextText = !q.useText;
+                      if (!q.useChoice && !nextText) return;
+                      const next = [...questions];
+                      next[qIndex] = { ...q, useText: nextText };
+                      setQuestions(next);
+                    }}
+                  >
+                    <Text style={[styles.typePillText, q.useText && styles.typePillTextActive]}>Input Fields</Text>
+                  </TouchableOpacity>
+                </View>
+                {q.useText ? (
+                  <>
+                    <Text style={styles.optionsLabel}>Field labels (leave empty for a single input)</Text>
+                    {q.fieldLabels.map((label, fIndex) => (
+                      <View key={fIndex} style={styles.optionRow}>
+                        <TextInput
+                          style={styles.optionInput}
+                          value={label}
+                          onChangeText={(text) => {
+                            const next = [...questions];
+                            const labels = [...next[qIndex].fieldLabels];
+                            labels[fIndex] = text;
+                            next[qIndex] = { ...next[qIndex], fieldLabels: labels };
+                            setQuestions(next);
+                          }}
+                          placeholder={`Field ${fIndex + 1}`}
+                          placeholderTextColor={premium.textLight}
+                        />
+                        <TouchableOpacity
+                          onPress={() => {
+                            const next = [...questions];
+                            next[qIndex] = {
+                              ...next[qIndex],
+                              fieldLabels: next[qIndex].fieldLabels.filter((_, i) => i !== fIndex),
+                            };
+                            setQuestions(next);
+                          }}
+                        >
+                          <Ionicons name="close-circle" size={20} color="#D1D1D6" />
+                        </TouchableOpacity>
+                      </View>
+                    ))}
                     <TouchableOpacity
+                      style={styles.linkBtn}
                       onPress={() => {
                         const next = [...questions];
-                        next[qIndex].options = next[qIndex].options.filter((_, i) => i !== oIndex);
+                        next[qIndex] = { ...next[qIndex], fieldLabels: [...next[qIndex].fieldLabels, ''] };
                         setQuestions(next);
                       }}
                     >
-                      <Ionicons name="close-circle" size={20} color="#D1D1D6" />
+                      <Ionicons name="add" size={18} color="#007AFF" />
+                      <Text style={styles.linkBtnText}>Add Field</Text>
                     </TouchableOpacity>
-                  </View>
-                ))}
-                <TouchableOpacity
-                  style={styles.linkBtn}
-                  onPress={() => {
-                    const next = [...questions];
-                    next[qIndex].options.push('');
-                    setQuestions(next);
-                  }}
-                >
-                  <Ionicons name="add" size={18} color="#007AFF" />
-                  <Text style={styles.linkBtnText}>Add Option</Text>
-                </TouchableOpacity>
+                  </>
+                ) : null}
+                {q.useChoice ? (
+                  <>
+                    <Text style={styles.optionsLabel}>Options</Text>
+                    {q.options.map((opt, oIndex) => (
+                      <View key={oIndex} style={styles.optionRow}>
+                        <TextInput
+                          style={styles.optionInput}
+                          value={opt}
+                          onChangeText={(text) => {
+                            const next = [...questions];
+                            const options = [...next[qIndex].options];
+                            options[oIndex] = text;
+                            next[qIndex] = { ...next[qIndex], options };
+                            setQuestions(next);
+                          }}
+                          placeholder={`Option ${oIndex + 1}`}
+                          placeholderTextColor={premium.textLight}
+                        />
+                        <TouchableOpacity
+                          onPress={() => {
+                            const next = [...questions];
+                            next[qIndex] = {
+                              ...next[qIndex],
+                              options: next[qIndex].options.filter((_, i) => i !== oIndex),
+                            };
+                            setQuestions(next);
+                          }}
+                        >
+                          <Ionicons name="close-circle" size={20} color="#D1D1D6" />
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                    <TouchableOpacity
+                      style={styles.linkBtn}
+                      onPress={() => {
+                        const next = [...questions];
+                        next[qIndex] = { ...next[qIndex], options: [...next[qIndex].options, ''] };
+                        setQuestions(next);
+                      }}
+                    >
+                      <Ionicons name="add" size={18} color="#007AFF" />
+                      <Text style={styles.linkBtnText}>Add Option</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : null}
               </View>
             ))}
 
             <TouchableOpacity
               style={styles.dashedBtn}
-              onPress={() => setQuestions([...questions, { text: '', options: [''] }])}
+              onPress={() => setQuestions([...questions, { text: '', useChoice: true, useText: false, options: [''], fieldLabels: [] }])}
             >
               <Ionicons name="add-circle-outline" size={22} color={premium.textLight} />
               <Text style={styles.dashedBtnText}>Add New Question</Text>
@@ -377,7 +640,19 @@ const styles = StyleSheet.create({
   qHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
   qLabel: { fontSize: 11, fontWeight: '800', color: premium.textLight, textTransform: 'uppercase' },
   qInput: { fontSize: 16, fontWeight: '700', color: premium.text, marginBottom: 12, padding: 0 },
-  optionsLabel: { fontSize: 11, fontWeight: '800', color: premium.textLight, marginBottom: 8, textTransform: 'uppercase' },
+  optionsLabel: { fontSize: 11, fontWeight: '800', color: premium.textLight, marginBottom: 8, marginTop: 8, textTransform: 'uppercase' },
+  typeRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  typePill: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  typePillActive: { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' },
+  typePillText: { fontSize: 12, fontWeight: '700', color: '#64748B' },
+  typePillTextActive: { color: '#4338CA' },
   optionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   optionInput: {
     flex: 1,
@@ -413,4 +688,25 @@ const styles = StyleSheet.create({
   },
   saveBtnDisabled: { opacity: 0.6 },
   saveBtnText: { color: '#fff', fontWeight: '800', fontSize: 15 },
+  assemblyCardActive: { borderColor: '#FECACA', backgroundColor: '#FEF2F2' },
+  deleteAssemblyBtn: {
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: premium.radius.md,
+    padding: 12,
+    alignItems: 'center',
+    marginBottom: 16,
+    backgroundColor: '#FEF2F2',
+  },
+  deleteAssemblyBtnText: { color: '#B91C1C', fontWeight: '800', fontSize: 13 },
+  deleteAudioBtn: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: premium.radius.md,
+    padding: 12,
+    alignItems: 'center',
+    marginBottom: 16,
+    backgroundColor: '#F8FAFC',
+  },
+  deleteAudioBtnText: { color: '#334155', fontWeight: '800', fontSize: 13 },
 });

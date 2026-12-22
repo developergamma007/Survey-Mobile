@@ -1,16 +1,36 @@
+import { useEffect } from 'react';
+import { AppState } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
+import { syncOfflineQueueWithStoredToken } from '../../helpers/offlineQueue';
+import { surveyTheme } from '../../constants/surveyTheme';
 
 export default function TabLayout() {
-  const { isAdminAuthenticated } = useAdminAuth();
+  const { isAdminAuthenticated, isSurveyorLoggedIn } = useAdminAuth();
+
+  useEffect(() => {
+    if (!isSurveyorLoggedIn) return;
+    void syncOfflineQueueWithStoredToken();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void syncOfflineQueueWithStoredToken();
+    });
+    const timer = setInterval(() => {
+      void syncOfflineQueueWithStoredToken();
+    }, 20000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [isSurveyorLoggedIn]);
 
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: '#007AFF',
-        sceneStyle: { flex: 1, width: '100%' },
+        tabBarActiveTintColor: '#059669',
+        tabBarStyle: { backgroundColor: '#ffffff' },
+        sceneStyle: { flex: 1, width: '100%', backgroundColor: surveyTheme.pageBg },
       }}
     >
       <Tabs.Screen

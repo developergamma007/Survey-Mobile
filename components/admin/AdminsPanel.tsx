@@ -23,6 +23,8 @@ import {
   lockedAssemblyNo,
 } from '../../helpers/adminAssemblyScope';
 import TablePagination from './TablePagination';
+import CustomDropdown from '../CustomDropdown';
+import MultiSelectDropdown from '../MultiSelectDropdown';
 
 type SurveyAdminRow = {
   id: number;
@@ -233,12 +235,6 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
     }
   };
 
-  const toggleAssemblyNo = (asmNo: number) => {
-    setAssemblyNos((prev) =>
-      prev.includes(asmNo) ? prev.filter((n) => n !== asmNo) : [...prev, asmNo],
-    );
-  };
-
   const toggleBlocked = async (row: SurveyAdminRow) => {
     if (row.is_protected || row.id <= 0) return;
     setActionId(row.id);
@@ -280,29 +276,24 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
 
       <View style={styles.contextRow}>
         <Text style={styles.contextLabel}>CONTEXT</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.contextChips}>
-          <TouchableOpacity
-            style={[styles.chip, !contextAssembly && styles.chipActive]}
-            onPress={() => setContextAssembly('')}
-          >
-            <Text style={[styles.chipText, !contextAssembly && styles.chipTextActive]}>All</Text>
-          </TouchableOpacity>
-          {assemblies.map((a) => {
-            const key = String(a.assembly_no);
-            const selected = contextAssembly === key;
-            return (
-              <TouchableOpacity
-                key={a.assembly_no}
-                style={[styles.chip, selected && styles.chipActive]}
-                onPress={() => setContextAssembly(key)}
-              >
-                <Text style={[styles.chipText, selected && styles.chipTextActive]}>
-                  {a.assembly_name_en || `Assembly ${a.assembly_no}`}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        <View style={styles.contextDropdown}>
+          <CustomDropdown
+            options={[
+              { id: '', label: 'All assemblies', searchText: 'all' },
+              ...assemblies.map((a) => ({
+                id: String(a.assembly_no),
+                label: `${a.assembly_name_en || `Assembly ${a.assembly_no}`} (${a.assembly_no})`,
+                searchText: String(a.assembly_no),
+              })),
+            ]}
+            value={contextAssembly}
+            onChange={(next) => setContextAssembly(String(next))}
+            placeholder="All assemblies"
+            disabled={isAssemblyScopedAdmin(adminProfile)}
+            search
+            searchPlaceholder="Search assembly or number…"
+          />
+        </View>
         <TouchableOpacity
           style={styles.addBtn}
           onPress={() => {
@@ -445,23 +436,22 @@ export default function AdminsPanel({ adminProfile }: { adminProfile?: SurveyorP
                 </TouchableOpacity>
               ))}
             </View>
-            <Text style={styles.roleLabel}>Assemblies (multi-select)</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.formAsmRow}>
-              {assemblies.map((a) => {
-                const selected = assemblyNos.includes(a.assembly_no);
-                return (
-                  <TouchableOpacity
-                    key={a.assembly_no}
-                    style={[styles.chip, selected && styles.chipActive]}
-                    onPress={() => toggleAssemblyNo(a.assembly_no)}
-                  >
-                    <Text style={[styles.chipText, selected && styles.chipTextActive]}>
-                      {a.assembly_name_en || `Assembly ${a.assembly_no}`}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
+            <Text style={styles.roleLabel}>Assembly scopes</Text>
+            <MultiSelectDropdown
+              options={assemblies.map((a) => ({
+                id: String(a.assembly_no),
+                label: `${a.assembly_name_en || `Assembly ${a.assembly_no}`} (${a.assembly_no})`,
+                searchText: String(a.assembly_no),
+              }))}
+              selectedIds={assemblyNos.map(String)}
+              onChange={(ids) => setAssemblyNos(ids.map(Number).filter((n) => Number.isFinite(n)))}
+              placeholder="Select assemblies"
+              allLabel="All assemblies"
+              searchPlaceholder="Search assembly or number…"
+            />
+            {assemblyNos.length === 0 ? (
+              <Text style={styles.scopeHint}>Leave none selected only for platform-wide admins.</Text>
+            ) : null}
             {editingAdmin ? (
               <TextInput
                 style={styles.input}
@@ -546,6 +536,8 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   addBtnText: { color: '#fff', fontWeight: '800', fontSize: 13 },
+  contextDropdown: { flex: 1, minWidth: 180 },
+  scopeHint: { fontSize: 11, color: '#64748B', marginBottom: 8, marginTop: -4 },
   search: {
     borderWidth: 1,
     borderColor: '#E2E8F0',

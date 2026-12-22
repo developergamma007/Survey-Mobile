@@ -7,6 +7,7 @@ import {
   type SurveyorProfile,
 } from '../helpers/surveyorSession';
 import { isResponsesAdmin } from '../helpers/adminUsers';
+import { clearSurveyorFieldScope } from '../helpers/surveyorScope';
 
 type AdminAuthContextValue = {
   isAdminAuthenticated: boolean;
@@ -53,6 +54,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   const clearAuth = useCallback(async () => {
     await SecureStore.deleteItemAsync('token');
     await clearCachedProfile();
+    await clearSurveyorFieldScope();
     setProfile(null);
   }, []);
 

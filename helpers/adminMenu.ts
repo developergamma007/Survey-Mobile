@@ -68,6 +68,7 @@ export function visibleAdminTabs(profile: SurveyorProfile | null | undefined): A
   return [
     'insights',
     'list',
+    'deleted',
     'questions',
     'fields',
     'users',

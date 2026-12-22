@@ -136,7 +136,7 @@ export default function AdminProfile() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: premium.bg },
+  container: { flex: 1, backgroundColor: '#e8eef5' },
   content: { padding: SCREEN_PADDING, paddingBottom: 40 },
   hero: { alignItems: 'center', marginBottom: 24, marginTop: 12 },
   heroTitle: { fontSize: 22, fontWeight: '700', color: premium.text, marginTop: 12 },
@@ -150,13 +150,15 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: premium.bgCard,
-    borderRadius: premium.radius.md,
+    borderRadius: 18,
     padding: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.06,
-    shadowRadius: 4,
-    elevation: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(15, 23, 42, 0.08)',
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
+    elevation: 10,
   },
   avatar: {
     width: 72,
@@ -186,9 +188,14 @@ const styles = StyleSheet.create({
     marginTop: 24,
     padding: 14,
     backgroundColor: premium.bgCard,
-    borderRadius: premium.radius.sm,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#fecaca',
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+    elevation: 4,
   },
   logoutText: { color: '#FF3B30', fontWeight: '600', fontSize: 16 },
 });

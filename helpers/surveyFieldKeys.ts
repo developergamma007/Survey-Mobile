@@ -1,4 +1,5 @@
 import { resolveOthersValue, isOthersSelection } from './validation';
+import { isMixedStoredAnswer, readMixedChoice, readTextAnswerMap, writeMixedAnswer } from './surveyText';
 
 export type FormPayloadInput = {
     assembly: string;
@@ -32,9 +33,17 @@ function resolveOthersInAnswers(answers: Record<string, string>): Record<string,
     const resolved: Record<string, string> = {};
     for (const [key, value] of Object.entries(answers)) {
         if (!value || key.endsWith('__other')) continue;
-        resolved[key] = isOthersSelection(value)
-            ? resolveOthersValue(value, answers[`${key}__other`] || '')
-            : value;
+        if (isMixedStoredAnswer(value)) {
+            const choice = readMixedChoice(value);
+            const resolvedChoice = isOthersSelection(choice)
+                ? resolveOthersValue(choice, answers[`${key}__other`] || '')
+                : choice;
+            resolved[key] = writeMixedAnswer(resolvedChoice, readTextAnswerMap(value));
+        } else {
+            resolved[key] = isOthersSelection(value)
+                ? resolveOthersValue(value, answers[`${key}__other`] || '')
+                : value;
+        }
     }
     return resolved;
 }

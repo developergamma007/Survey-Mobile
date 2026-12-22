@@ -11,7 +11,10 @@ export type OfflineQueueItem = {
   audioUri: string | null;
   status: 'pending' | 'synced' | 'failed';
   lastError?: string;
+  syncedAt?: string;
 };
+
+const MAX_SYNCED_LOGS = 40;
 
 const QUEUE_FILE = `${FileSystem.documentDirectory}pulse_sync_offline_queue.json`;
 const AUDIO_DIR = `${FileSystem.documentDirectory}offline_audio/`;
@@ -85,6 +88,38 @@ export async function enqueueOfflineSubmission(
   return item;
 }
 
+export async function recordSyncedSubmission(
+  payload: Record<string, unknown>,
+): Promise<OfflineQueueItem> {
+  const clientSubmissionId =
+    (typeof payload.clientSubmissionId === 'string' && payload.clientSubmissionId.trim()) ||
+    newClientSubmissionId();
+  const item: OfflineQueueItem = {
+    id: clientSubmissionId,
+    clientSubmissionId,
+    createdAt: new Date().toISOString(),
+    payload: (() => {
+      const clean: Record<string, unknown> = { ...payload, clientSubmissionId };
+      delete clean.audioKey;
+      delete clean.audio_base64;
+      return clean;
+    })(),
+    audioUri: null,
+    status: 'synced',
+    syncedAt: new Date().toISOString(),
+  };
+  const items = await readRaw();
+  const withoutDup = items.filter((row) => row.clientSubmissionId !== clientSubmissionId);
+  withoutDup.push(item);
+  const unsynced = withoutDup.filter((row) => row.status !== 'synced');
+  const syncedRows = withoutDup
+    .filter((row) => row.status === 'synced')
+    .sort((a, b) => (b.syncedAt || b.createdAt).localeCompare(a.syncedAt || a.createdAt))
+    .slice(0, MAX_SYNCED_LOGS);
+  await writeRaw([...unsynced, ...syncedRows]);
+  return item;
+}
+
 export async function processOfflineQueue(token: string | null): Promise<{ synced: number; failed: number; pending: number }> {
   if (!token) return { synced: 0, failed: 0, pending: 0 };
   const items = await readRaw();
@@ -114,6 +149,7 @@ export async function processOfflineQueue(token: string | null): Promise<{ synce
       await axios.post(`${API_URL}/surveys`, payload, { headers, timeout: 120_000 });
       item.status = 'synced';
       item.lastError = undefined;
+      item.syncedAt = new Date().toISOString();
       synced += 1;
       if (item.audioUri?.startsWith(AUDIO_DIR)) {
         await FileSystem.deleteAsync(item.audioUri, { idempotent: true }).catch(() => {});
@@ -136,10 +172,25 @@ export async function processOfflineQueue(token: string | null): Promise<{ synce
     }
   }
 
-  const remaining = items.filter((row) => row.status !== 'synced');
+  const unsynced = items.filter((row) => row.status !== 'synced');
+  const syncedRows = items
+    .filter((row) => row.status === 'synced')
+    .sort((a, b) => (b.syncedAt || b.createdAt).localeCompare(a.syncedAt || a.createdAt))
+    .slice(0, MAX_SYNCED_LOGS);
+  const remaining = [...unsynced, ...syncedRows];
   await writeRaw(remaining);
   const pending = remaining.filter((r) => r.status === 'pending').length;
   return { synced, failed, pending };
+}
+
+export async function syncOfflineQueueWithStoredToken(): Promise<{ synced: number; failed: number; pending: number }> {
+  try {
+    const SecureStore = await import('expo-secure-store');
+    const token = await SecureStore.getItemAsync('token');
+    return processOfflineQueue(token);
+  } catch {
+    return { synced: 0, failed: 0, pending: 0 };
+  }
 }
 
 export function isLikelyOfflineError(error: unknown): boolean {

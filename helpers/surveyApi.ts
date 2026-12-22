@@ -6,6 +6,7 @@ import {
     mergeFieldConfig,
     type SurveyFieldConfig,
 } from './surveyFieldConfig';
+import { cacheFieldConfig, loadCachedFieldConfig } from './surveyScopeCache';
 
 export type { SurveyFieldConfig };
 export { DEFAULT_SURVEY_FIELD_CONFIG, DEFAULT_SURVEY_FIELD_CONFIG as DEFAULT_FIELD_CONFIG, mergeFieldConfig };
@@ -18,9 +19,11 @@ export async function fetchFieldConfig(assemblyNo?: number | null, wardId?: numb
                 ...(wardId ? { ward_id: wardId } : {}),
             },
         });
-        return mergeFieldConfig(res.data);
+        const config = mergeFieldConfig(res.data);
+        await cacheFieldConfig(assemblyNo, wardId, config);
+        return config;
     } catch {
-        return DEFAULT_SURVEY_FIELD_CONFIG;
+        return (await loadCachedFieldConfig(assemblyNo, wardId)) ?? DEFAULT_SURVEY_FIELD_CONFIG;
     }
 }
 

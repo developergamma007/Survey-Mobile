@@ -2,11 +2,12 @@ import { ScrollView, TouchableOpacity, Text, StyleSheet, View } from 'react-nati
 import { Ionicons } from '@expo/vector-icons';
 import { premium } from '../../constants/premiumTheme';
 
-export type AdminTab = 'insights' | 'list' | 'questions' | 'fields' | 'users' | 'admins' | 'volunteer-analysis';
+export type AdminTab = 'insights' | 'list' | 'deleted' | 'questions' | 'fields' | 'users' | 'admins' | 'volunteer-analysis';
 
 const TABS: { id: AdminTab; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { id: 'insights', label: 'Insights', icon: 'grid-outline' },
   { id: 'list', label: 'Field Records', icon: 'list-outline' },
+  { id: 'deleted', label: 'Deleted Entries', icon: 'trash-outline' },
   { id: 'questions', label: 'Survey Flow', icon: 'git-branch-outline' },
   { id: 'fields', label: 'Form Fields', icon: 'options-outline' },
   { id: 'users', label: 'Users', icon: 'people-outline' },

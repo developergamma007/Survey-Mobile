@@ -43,6 +43,7 @@ import {
   type RecordColumn,
   type SurveyResponseRow,
 } from '../../helpers/fieldRecords';
+import { sortQuestionsByGivenOrder } from '../../helpers/surveyText';
 import { exportRecordsCsv } from '../../helpers/surveyAudioExport';
 import {
   FIELD_RECORDS_UNASSIGNED_ASSEMBLY,
@@ -55,7 +56,7 @@ import * as SecureStore from 'expo-secure-store';
 
 type Ward = { id: number; ward_name_en: string; assembly_no?: number | null };
 type ReviewFilter = 'all' | 'approved' | 'rejected' | 'pending';
-type WardQuestion = { id: number; text: string; options: string };
+type WardQuestion = { id: number; text: string; options: string; sort_order?: number | null };
 
 const ALL_WARDS = '';
 
@@ -71,11 +72,13 @@ function FieldRow({ label, value }: { label: string; value: string }) {
 
 type Props = {
   adminProfile?: import('../../helpers/surveyorSession').SurveyorProfile | null;
+  deletedOnly?: boolean;
 };
 
 const DEFAULT_PAGE_SIZE = 50;
 
-export default function FieldRecordsPanel({ adminProfile }: Props) {
+export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }: Props) {
+  const recordSet = deletedOnly ? 'deleted' : 'active';
   const supervisorMode = isFieldSupervisorProfile(adminProfile);
   const audioPlayerMode = canViewFieldRecordAudio(adminProfile);
   const canExport = canExportFieldRecords(adminProfile);
@@ -126,6 +129,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
         columnFilters,
         limit: DEFAULT_PAGE_SIZE,
         offset,
+        recordSet,
       });
       setResponses(page.items);
       setTotal(page.total);
@@ -137,7 +141,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [selectedWard, offset, reviewFilter, durMin, durMax, columnFilters]);
+  }, [selectedWard, offset, reviewFilter, durMin, durMax, columnFilters, recordSet]);
 
   useEffect(() => {
     void loadPage();
@@ -162,7 +166,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
     setLoadingQuestions(true);
     axios
       .get(`${API_URL}/api/wards/${encodeURIComponent(selectedWard)}/questions`)
-      .then((res) => setWardQuestions(Array.isArray(res.data) ? res.data : []))
+      .then((res) => setWardQuestions(Array.isArray(res.data) ? sortQuestionsByGivenOrder(res.data) : []))
       .catch(() => setWardQuestions([]))
       .finally(() => setLoadingQuestions(false));
   }, [selectedWard]);
@@ -203,7 +207,30 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
   };
 
   const deleteRecord = (id: number) => {
-    Alert.alert('Delete record', 'Remove this submission permanently?', [
+    if (deletedOnly) {
+      Alert.alert('Restore record', 'Restore this submission? It will behave like a normal entry again.', [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore',
+          onPress: async () => {
+            const token = await SecureStore.getItemAsync('token');
+            if (!token) return;
+            try {
+              await axios.post(
+                `${API_URL}/api/responses/restore`,
+                { ids: [id] },
+                { headers: { Authorization: `Bearer ${token}` } },
+              );
+              await loadPage();
+            } catch {
+              Alert.alert('Restore', 'Could not restore record.');
+            }
+          },
+        },
+      ]);
+      return;
+    }
+    Alert.alert('Delete record', 'Move this submission to Deleted Entries? You can restore it later.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -246,6 +273,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
         durMax,
         columnFilters,
         all: true,
+        recordSet,
       });
       const allRows = page.items;
       const slug =
@@ -348,7 +376,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
             <Text style={styles.reviewLabel}>
               Review: {(item.review_status || 'pending').toUpperCase()}
             </Text>
-            {(() => {
+            {deletedOnly ? null : (() => {
               const status = (item.review_status || 'pending').toLowerCase();
               const isApproved = status === 'approved';
               const isRejected = status === 'rejected';
@@ -376,7 +404,9 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
               );
             })()}
             <TouchableOpacity onPress={() => deleteRecord(item.id)}>
-              <Text style={styles.reviewDelete}>Delete</Text>
+              <Text style={deletedOnly ? styles.reviewApproveText : styles.reviewDelete}>
+                {deletedOnly ? 'Restore' : 'Delete'}
+              </Text>
             </TouchableOpacity>
           </View>
         ) : null}
@@ -539,6 +569,7 @@ export default function FieldRecordsPanel({ adminProfile }: Props) {
           durMin={durMin}
           durMax={durMax}
           columnFilters={columnFilters}
+          recordSet={recordSet}
         />
       ) : null}
       {toolbar}
