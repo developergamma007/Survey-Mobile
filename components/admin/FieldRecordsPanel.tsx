@@ -19,6 +19,7 @@ import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import WardFilterSelect from './WardFilterSelect';
 import ColumnFilterModal from './ColumnFilterModal';
+import ColumnPickerModal from './ColumnPickerModal';
 import {
   canExportFieldRecords,
   canMutateFieldRecords,
@@ -90,6 +91,7 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
   const [durMax, setDurMax] = useState('');
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>({});
   const [filterColumn, setFilterColumn] = useState<RecordColumn | null>(null);
+  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
   const [wardQuestions, setWardQuestions] = useState<WardQuestion[]>([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -509,19 +511,7 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
         ))}
         <TouchableOpacity
           style={styles.columnFilterBtn}
-          onPress={() => {
-            Alert.alert(
-              'Column filter',
-              'Choose a column',
-              [
-                ...visibleColumns.map((col) => ({
-                  text: `${col.label}${columnFilters[col.key]?.length ? ` (${columnFilters[col.key]!.length})` : ''}`,
-                  onPress: () => setFilterColumn(col),
-                })),
-                { text: 'Cancel', style: 'cancel' },
-              ],
-            );
-          }}
+          onPress={() => setColumnPickerOpen(true)}
         >
           <Text style={styles.columnFilterBtnText}>Column filters</Text>
         </TouchableOpacity>
@@ -549,6 +539,20 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
 
   return (
     <View style={styles.container}>
+      <ColumnPickerModal
+        visible={columnPickerOpen}
+        columns={visibleColumns.map((col) => ({
+          key: col.key,
+          label: col.label,
+          activeCount: columnFilters[col.key]?.length,
+        }))}
+        onClose={() => setColumnPickerOpen(false)}
+        onSelect={(col) => {
+          const match = visibleColumns.find((item) => item.key === col.key) ?? null;
+          setColumnPickerOpen(false);
+          setFilterColumn(match);
+        }}
+      />
       {filterColumn ? (
         <ColumnFilterModal
           visible={Boolean(filterColumn)}
@@ -612,7 +616,7 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
 const styles = StyleSheet.create({
   container: { flex: 1, minHeight: 0 },
   list: { flex: 1 },
-  listContent: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 24, flexGrow: 1 },
+  listContent: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 48, flexGrow: 1 },
   toolbar: {
     paddingHorizontal: SCREEN_PADDING,
     paddingTop: 8,

@@ -8,7 +8,10 @@ import {
   FlatList,
   StyleSheet,
   ActivityIndicator,
+  Pressable,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import { premium } from '../../constants/premiumTheme';
 import { EMPTY_FILTER_VALUE, type ColumnFiltersState } from '../../helpers/columnFilters';
@@ -57,6 +60,8 @@ export default function ColumnFilterModal({
   recordSet = 'active',
   columnFilters,
 }: Props) {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(insets.bottom, Platform.OS === 'android' ? 24 : 12) + 8;
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState<string[]>(selected);
   const [items, setItems] = useState<string[]>([]);
@@ -102,7 +107,7 @@ export default function ColumnFilterModal({
         setLoading(false);
       }
     },
-    [columnKey, search, selectedWard, reviewStatus, durMin, durMax, columnFilters, recordSet],
+    [columnKey, search, selectedWard, reviewStatus, durMin, durMax, columnFilters, recordSet, fetchColumnValues],
   );
 
   useEffect(() => {
@@ -118,7 +123,8 @@ export default function ColumnFilterModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.card}>
+        <Pressable style={styles.dismissArea} onPress={onClose} accessibilityLabel="Close filter" />
+        <View style={[styles.card, { paddingBottom: bottomPad }]}>
           <Text style={styles.title}>Filter: {columnLabel}</Text>
           <TextInput
             style={styles.search}
@@ -134,6 +140,7 @@ export default function ColumnFilterModal({
               data={items}
               keyExtractor={(item) => item}
               style={styles.list}
+              keyboardShouldPersistTaps="handled"
               onEndReached={() => {
                 if (!loading && items.length < total) void load(offset, false);
               }}
@@ -174,12 +181,14 @@ export default function ColumnFilterModal({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' },
+  dismissArea: { flex: 1 },
   card: {
     backgroundColor: '#fff',
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
     maxHeight: '80%',
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 16,
   },
   title: { fontSize: 16, fontWeight: '800', color: premium.text, marginBottom: 10 },
   search: {

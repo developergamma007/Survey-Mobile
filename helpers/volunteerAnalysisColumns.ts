@@ -64,6 +64,63 @@ export function showSurveyorsMetric(view: AnalysisView): boolean {
   return view === 'ward' || view === 'date' || view === 'booth';
 }
 
+export const MAP_FILTERS = [
+  { key: 'date', label: 'Date wise' },
+  { key: 'surveyor', label: 'Surveyor wise' },
+  { key: 'ward', label: 'Ward wise' },
+  { key: 'booth', label: 'Booth wise' },
+] as const;
+
+export type MapFilterKey = (typeof MAP_FILTERS)[number]['key'];
+
+function istDayKey(iso: string): string {
+  const raw = iso.trim();
+  const hasZone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+  const date = new Date(hasZone ? raw : `${raw.replace(' ', 'T')}Z`);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+function formatIstDay(dayKey: string) {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  if (!y || !m || !d) return dayKey;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+export function mapDateValue(createdAt: string | null | undefined) {
+  const raw = createdAt?.trim();
+  if (!raw) return 'Unknown date';
+  const day = istDayKey(raw);
+  return day ? formatIstDay(day) : 'Unknown date';
+}
+
+export function mapSurveyorValue(name: string | null | undefined, mobile: string | null | undefined) {
+  const surveyor = name?.trim() || 'Unassigned surveyor';
+  const team = mobile?.trim() && mobile.trim() !== '-' ? mobile.trim() : '—';
+  return `${surveyor} (${team})`;
+}
+
+export function mapWardValue(ward: string | null | undefined) {
+  return ward?.trim() || 'Unassigned ward';
+}
+
+export function mapBoothValue(boothNo: string | null | undefined, boothName: string | null | undefined) {
+  const no = (boothNo || '').trim();
+  const name = (boothName || '').trim();
+  if (no && name) return `${no} - ${name}`;
+  return no || name || 'Unknown booth';
+}
+
+export function uniqueSorted(values: string[]) {
+  return Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b));
+}
+
 export function cellForVolunteerRow(
   row: VolunteerAnalysisRow,
   key: string,

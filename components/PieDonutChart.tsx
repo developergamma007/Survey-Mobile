@@ -1,4 +1,4 @@
-import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import Svg, { G, Path, Line, Text as SvgText } from 'react-native-svg';
 import { legendNameWithPercent, type DistributionSlice } from '../helpers/surveyAnalytics';
 import { premium } from '../constants/premiumTheme';
@@ -97,7 +97,7 @@ export default function PieDonutChart({ title, data }: Props) {
           })}
         </G>
       </Svg>
-      <ScrollView style={styles.legendScroll} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+      <View style={styles.legend}>
         {data.map((item, index) => (
           <View key={`${item.name}-leg-${index}`} style={styles.legendRow}>
             <View style={[styles.legendDot, { backgroundColor: COLORS[index % COLORS.length] }]} />
@@ -106,7 +106,7 @@ export default function PieDonutChart({ title, data }: Props) {
             </Text>
           </View>
         ))}
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -133,8 +133,7 @@ const styles = StyleSheet.create({
     color: premium.textMuted,
     fontSize: 13,
   },
-  legendScroll: {
-    maxHeight: 88,
+  legend: {
     width: '100%',
     marginTop: 4,
   },

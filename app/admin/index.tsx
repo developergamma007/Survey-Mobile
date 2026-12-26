@@ -139,7 +139,7 @@ export default function AdminDashboard() {
   const showContentError = authChecked && error && !adminProfile;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
       <View style={styles.header}>
         <View style={styles.nav}>
           <View style={styles.navLeft}>
@@ -194,7 +194,7 @@ export default function AdminDashboard() {
                   <Text style={styles.loadingText}>Loading insights…</Text>
                 </View>
               ) : (
-                <InsightsPanel data={responses} />
+                <InsightsPanel data={responses} adminProfile={adminProfile} />
               ))}
             {activeTab === 'list' && <FieldRecordsPanel adminProfile={adminProfile} />}
             {activeTab === 'deleted' && !supervisorView ? (

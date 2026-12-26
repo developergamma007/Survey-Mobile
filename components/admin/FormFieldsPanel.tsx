@@ -252,7 +252,7 @@ export default function FormFieldsPanel({ adminProfile }: { adminProfile?: Surve
 
 const styles = StyleSheet.create({
   contentLoader: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 32 },
+  content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 48 },
   title: { fontSize: 20, fontWeight: '900', color: premium.text, marginBottom: 4 },
   sub: { fontSize: 13, color: premium.textMuted, marginBottom: 16, lineHeight: 18 },
   scopeCard: {

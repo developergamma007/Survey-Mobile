@@ -34,6 +34,7 @@ export type CachedEntrySummaryRow = {
   booth_no: string;
   booth_name: string;
   entries: number;
+  last_entry_at?: string | null;
 };
 
 type SurveyCache = {

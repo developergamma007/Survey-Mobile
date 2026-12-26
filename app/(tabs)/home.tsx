@@ -11,7 +11,6 @@ import * as Location from 'expo-location';
 import * as SecureStore from 'expo-secure-store';
 import axios from 'axios';
 import { API_URL } from '../../constants/config';
-import { SCREEN_PADDING } from '../../constants/layout';
 import { resolveCurrentLocation } from '../../helpers/location';
 import { RadioButtonGroup } from '../../components/RadioButton';
 import CustomDropdown from '../../components/CustomDropdown';
@@ -107,6 +106,20 @@ interface Booth {
     ward_id: number;
 }
 
+type EntrySummaryRow = {
+    sno: number;
+    booth_no: string;
+    booth_name: string;
+    entries: number;
+    last_entry_at?: string | null;
+};
+
+function sortEntrySummaryRows(rows: EntrySummaryRow[]): EntrySummaryRow[] {
+    return [...rows]
+        .sort((a, b) => String(b.last_entry_at || '').localeCompare(String(a.last_entry_at || '')))
+        .map((row, index) => ({ ...row, sno: index + 1 }));
+}
+
 const OTHER_FIELDS = {
     interviewerCaste: 'interviewerCasteOther',
     interviewerCommunity: 'interviewerCommunityOther',
@@ -119,11 +132,13 @@ function SurveyCardShell({
     displayName,
     onSignOut,
     onOpenLogs,
+    onRefresh,
 }: {
     children: ReactNode;
     displayName?: string;
     onSignOut?: () => void;
     onOpenLogs?: () => void;
+    onRefresh?: () => void;
 }) {
     const initial = (displayName || '?').charAt(0).toUpperCase();
     return (
@@ -142,6 +157,11 @@ function SurveyCardShell({
                                 <View style={{ alignItems: 'flex-end' }}>
                                     <Text style={styles.headerHello}>Hello, {displayName}</Text>
                                     <View style={styles.headerActions}>
+                                        {onRefresh ? (
+                                            <TouchableOpacity onPress={onRefresh}>
+                                                <Text style={styles.headerLink}>Refresh</Text>
+                                            </TouchableOpacity>
+                                        ) : null}
                                         {onOpenLogs ? (
                                             <TouchableOpacity onPress={onOpenLogs}>
                                                 <Text style={styles.headerLink}>Logs</Text>
@@ -231,9 +251,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         dynamicAnswers: {} as Record<string, string>,
     });
     const [mySurveyEntryCount, setMySurveyEntryCount] = useState<number | null>(null);
-    const [entrySummaryRows, setEntrySummaryRows] = useState<
-        Array<{ sno: number; booth_no: string; booth_name: string; entries: number }>
-    >([]);
+    const [entrySummaryRows, setEntrySummaryRows] = useState<EntrySummaryRow[]>([]);
 
     const [fieldConfig, setFieldConfig] = useState<SurveyFieldConfig>(DEFAULT_FIELD_CONFIG);
     const [linkedWardName, setLinkedWardName] = useState('');
@@ -746,38 +764,37 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         }
     }
 
-    useEffect(() => {
-        let active = true;
-        async function loadMyEntryCount() {
-            const token = await SecureStore.getItemAsync('token');
-            if (!token) return;
-            try {
-                const headers = { Authorization: `Bearer ${token}` };
-                const [countRes, summaryRes] = await Promise.all([
-                    axios.get(`${API_URL}/api/my-survey-entry-count`, { headers }),
-                    axios.get(`${API_URL}/api/my-survey-entry-summary`, { headers }),
-                ]);
-                const nextCount = Number(countRes.data?.entry_count) || 0;
-                const nextRows = Array.isArray(summaryRes.data?.rows) ? summaryRes.data.rows : [];
-                if (active) setMySurveyEntryCount(nextCount);
-                if (active) setEntrySummaryRows(nextRows);
-                await cacheEntryProgress(nextCount, nextRows);
-            } catch {
-                const cached = await loadCachedEntryProgress();
-                if (active && cached.entryCount !== null) setMySurveyEntryCount(cached.entryCount);
-                if (active && cached.rows.length) setEntrySummaryRows(cached.rows);
-            }
-            if (active) void processOfflineQueue(token);
+    const loadMyEntryCount = useCallback(async () => {
+        const token = await SecureStore.getItemAsync('token');
+        if (!token) return;
+        try {
+            const headers = { Authorization: `Bearer ${token}` };
+            const [countRes, summaryRes] = await Promise.all([
+                axios.get(`${API_URL}/api/my-survey-entry-count`, { headers }),
+                axios.get(`${API_URL}/api/my-survey-entry-summary`, { headers }),
+            ]);
+            const nextCount = Number(countRes.data?.entry_count) || 0;
+            const nextRows = sortEntrySummaryRows(Array.isArray(summaryRes.data?.rows) ? summaryRes.data.rows : []);
+            setMySurveyEntryCount(nextCount);
+            setEntrySummaryRows(nextRows);
+            await cacheEntryProgress(nextCount, nextRows);
+        } catch {
+            const cached = await loadCachedEntryProgress();
+            if (cached.entryCount !== null) setMySurveyEntryCount(cached.entryCount);
+            if (cached.rows.length) setEntrySummaryRows(sortEntrySummaryRows(cached.rows));
         }
-        loadMyEntryCount();
+        void processOfflineQueue(token);
+    }, []);
+
+    useEffect(() => {
+        void loadMyEntryCount();
         const sub = AppState.addEventListener('change', (state) => {
             if (state === 'active') void loadMyEntryCount();
         });
         return () => {
-            active = false;
             sub.remove();
         };
-    }, [profile?.username]);
+    }, [profile?.username, loadMyEntryCount]);
 
     const handleSubmit = async () => {
         if (submitAttemptRef.current || surveySubmitted) return;
@@ -923,6 +940,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 setSurveyStartedAt(null);
                 setClientSubmissionId(null);
                 setIsSurveyStarted(false);
+                void loadMyEntryCount();
             };
 
             try {
@@ -1048,6 +1066,75 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         );
     };
 
+    const clearCurrentSurveyForm = () => {
+        setForm((prev) => ({
+            ...prev,
+            interviewerName: '',
+            interviewerAge: '',
+            interviewerGender: '',
+            interviewerGenderOther: '',
+            interviewerCaste: '',
+            interviewerCasteOther: '',
+            interviewerCommunity: '',
+            interviewerCommunityOther: '',
+            interviewerMobile: '',
+            interviewerEducation: '',
+            interviewerEducationOther: '',
+            interviewerWork: '',
+            interviewerHouseholdIncome: '',
+            interviewerCurrentAddress: '',
+            voterOfConstituency: '',
+            q1: '',
+            q2: '',
+            q3: '',
+            q4: '',
+            candidatePriority1: '',
+            candidatePriority2: '',
+            candidatePriority3: '',
+            pollingStationId: 0,
+            pollingStationName: '',
+            pollingStationNumber: '',
+            dynamicAnswers: {},
+        }));
+        setSelectedVoter(null);
+        setVoterSearchQuery('');
+        setVoterSuggestions([]);
+        setVoterSearchAttempted(false);
+        setSurveyStartedAt(null);
+        setClientSubmissionId(null);
+        setSurveySubmitted(false);
+        submitAttemptRef.current = false;
+        setIsSurveyStarted(false);
+    };
+
+    const handleRefreshSurvey = () => {
+        Alert.alert(
+            'Refresh survey',
+            'Discard this survey and start a new one?',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Refresh',
+                    style: 'destructive',
+                    onPress: async () => {
+                        try {
+                            await stopRecording();
+                        } catch {
+                            /* recording may already be stopped */
+                        }
+                        clearCurrentSurveyForm();
+                        if (form.gbaWardId) {
+                            void fetchBooths(form.gbaWardId);
+                            const selectedWard = wards.find((w) => w.id === form.gbaWardId);
+                            const wardName = selectedWard?.ward_name_en || form.gbaWard;
+                            if (wardName) void fetchDynamicQuestions(wardName);
+                        }
+                    },
+                },
+            ],
+        );
+    };
+
     const handleSignOut = () => {
         Alert.alert('Sign Out', 'Sign out of this survey session?', [
             { text: 'Cancel', style: 'cancel' },
@@ -1113,56 +1200,78 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     }
 
     return (
-        <SurveyCardShell displayName={displayName} onSignOut={handleSignOut} onOpenLogs={() => router.push('/logs' as '/login')}>
-        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+        <SurveyCardShell
+            displayName={displayName}
+            onSignOut={handleSignOut}
+            onOpenLogs={() => router.push('/logs' as '/login')}
+            onRefresh={isSurveyStarted ? handleRefreshSurvey : undefined}
+        >
             {!isSurveyStarted ? (
-                <View style={styles.startContainer}>
-                    <View style={styles.preStartFields}>
-                        {renderWardAssemblyPickers()}
-                    </View>
-                    {preStartBlockError ? (
-                        <View style={styles.scopeErrorBanner}>
-                            <Ionicons name="alert-circle" size={18} color="#B91C1C" />
-                            <Text style={styles.scopeErrorText}>{preStartBlockError}</Text>
+                <View style={styles.startPage}>
+                    <View style={styles.startFixed}>
+                        <View style={styles.preStartFields}>
+                            {renderWardAssemblyPickers()}
                         </View>
-                    ) : linkedScopeBooting ? (
-                        <Text style={styles.scopeLoadingHint}>Loading ward and assembly from your survey link…</Text>
-                    ) : null}
-                    <TouchableOpacity
-                        style={[styles.startButton, (isStarting || preStartBlockError) && styles.buttonDisabled]}
-                        onPress={handleStartSurvey}
-                        disabled={isStarting || !!preStartBlockError}
-                    >
-                        {isStarting ? <ActivityIndicator size="large" color="white" /> : <Text style={styles.startText}>Start{'\n'}Survey</Text>}
-                    </TouchableOpacity>
-                    <View style={styles.entryCountBadge}>
-                        <Text style={styles.entryCountText}>Your completed survey entries: <Text style={styles.entryCountValue}>{mySurveyEntryCount ?? '...'}</Text></Text>
-                    </View>
-                    <Text style={styles.preStartHelperTitle}>Ready to collect data?</Text>
-                    <Text style={styles.preStartHelperSub}>
-                        Confirm assembly and ward, then start. Choose your polling station in the form below. GPS and audio begin when you tap Start.
-                    </Text>
-                    {entrySummaryRows.length > 0 ? (
-                        <View style={styles.summaryTable}>
-                            <View style={styles.summaryHeaderRow}>
-                                <Text style={[styles.summaryHeaderCell, { flex: 0.5 }]}>S.No</Text>
-                                <Text style={[styles.summaryHeaderCell, { flex: 2 }]}>Booth no and Name</Text>
-                                <Text style={[styles.summaryHeaderCell, { flex: 0.7, textAlign: 'right' }]}>Entries</Text>
+                        {preStartBlockError ? (
+                            <View style={styles.scopeErrorBanner}>
+                                <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                                <Text style={styles.scopeErrorText}>{preStartBlockError}</Text>
                             </View>
-                            {entrySummaryRows.map((row) => (
-                                <View key={`${row.sno}-${row.booth_no}`} style={styles.summaryDataRow}>
-                                    <Text style={[styles.summaryCell, { flex: 0.5 }]}>{row.sno}</Text>
-                                    <Text style={[styles.summaryCell, { flex: 2 }]} numberOfLines={2}>
-                                        {row.booth_no} — {row.booth_name}
-                                    </Text>
-                                    <Text style={[styles.summaryCell, { flex: 0.7, textAlign: 'right' }]}>{row.entries}</Text>
+                        ) : linkedScopeBooting ? (
+                            <Text style={styles.scopeLoadingHint}>Loading ward and assembly from your survey link…</Text>
+                        ) : null}
+                        <TouchableOpacity
+                            style={[styles.startButton, (isStarting || preStartBlockError) && styles.buttonDisabled]}
+                            onPress={handleStartSurvey}
+                            disabled={isStarting || !!preStartBlockError}
+                        >
+                            {isStarting ? <ActivityIndicator size="large" color="white" /> : <Text style={styles.startText}>Start{'\n'}Survey</Text>}
+                        </TouchableOpacity>
+                        <View style={styles.entryCountBadge}>
+                            <Text style={styles.entryCountText}>Your completed survey entries: <Text style={styles.entryCountValue}>{mySurveyEntryCount ?? '...'}</Text></Text>
+                        </View>
+                        <Text style={styles.preStartHelperTitle}>Ready to collect data?</Text>
+                        <Text style={styles.preStartHelperSub}>
+                            Confirm assembly and ward, then start. Choose your polling station in the form below. GPS and audio begin when you tap Start.
+                        </Text>
+                    </View>
+                    {entrySummaryRows.length > 0 ? (
+                        <View style={styles.summaryPane}>
+                            <View style={styles.summaryTable}>
+                                <View style={styles.summaryHeaderRow}>
+                                    <Text style={[styles.summaryHeaderCell, { flex: 0.5 }]}>S.No</Text>
+                                    <Text style={[styles.summaryHeaderCell, { flex: 2 }]}>Booth no and Name</Text>
+                                    <Text style={[styles.summaryHeaderCell, { flex: 0.7, textAlign: 'right' }]}>Entries</Text>
                                 </View>
-                            ))}
+                                <ScrollView
+                                    style={styles.summaryScroll}
+                                    nestedScrollEnabled
+                                    keyboardShouldPersistTaps="handled"
+                                >
+                                    {entrySummaryRows.map((row) => (
+                                        <View key={`${row.sno}-${row.booth_no}-${row.booth_name}`} style={styles.summaryDataRow}>
+                                            <Text style={[styles.summaryCell, { flex: 0.5 }]}>{row.sno}</Text>
+                                            <Text style={[styles.summaryCell, { flex: 2 }]} numberOfLines={2}>
+                                                {row.booth_no} — {row.booth_name}
+                                            </Text>
+                                            <Text style={[styles.summaryCell, { flex: 0.7, textAlign: 'right' }]}>{row.entries}</Text>
+                                        </View>
+                                    ))}
+                                </ScrollView>
+                            </View>
+                            {entrySummaryRows.length > 5 ? (
+                                <Text style={styles.summaryScrollHint}>Scroll the booth list to see earlier booths</Text>
+                            ) : null}
                         </View>
                     ) : null}
                 </View>
             ) : (
+        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
                 <>
+                    <TouchableOpacity style={styles.refreshButton} onPress={handleRefreshSurvey}>
+                        <Ionicons name="refresh" size={16} color="#0f172a" />
+                        <Text style={styles.refreshButtonText}>Refresh / Start new survey</Text>
+                    </TouchableOpacity>
                     <View style={styles.section}>
                         <View style={styles.sectionTitleRow}>
                             <View style={styles.sectionDot} />
@@ -1459,15 +1568,15 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     </TouchableOpacity>
                     <Text style={styles.footerNote}>Proprietary Intelligence Platform • GBA</Text>
                 </>
-            )}
         </ScrollView>
+            )}
         </SurveyCardShell>
     );
 }
 
 const styles = StyleSheet.create({
     container: { flex: 1, width: '100%', backgroundColor: surveyTheme.pageBg },
-    page: { flex: 1, width: '100%', backgroundColor: surveyTheme.pageBg, paddingHorizontal: 10, paddingBottom: 8 },
+    page: { flex: 1, width: '100%', backgroundColor: surveyTheme.pageBg, paddingHorizontal: 4, paddingBottom: 4 },
     cardShadow: {
         flex: 1,
         borderRadius: 24,
@@ -1526,7 +1635,7 @@ const styles = StyleSheet.create({
     },
     headerAvatarText: { color: '#fff', fontWeight: '800', fontSize: 14 },
     body: { flex: 1, backgroundColor: '#fafbfc' },
-    bodyContent: { paddingHorizontal: SCREEN_PADDING, paddingTop: 16, paddingBottom: 28, flexGrow: 1 },
+    bodyContent: { paddingHorizontal: 8, paddingTop: 12, paddingBottom: 28, flexGrow: 1 },
     scopeTitle: { fontSize: 18, fontWeight: '800', color: surveyTheme.text, marginTop: 8 },
     scopeSub: { fontSize: 13, color: surveyTheme.muted, marginTop: 4, lineHeight: 18 },
     continueButton: {
@@ -1539,7 +1648,7 @@ const styles = StyleSheet.create({
     },
     continueText: { color: '#fff', fontWeight: '800', fontSize: 15, letterSpacing: 0.4 },
     entryCountBadge: {
-        marginTop: 16,
+        marginTop: 10,
         borderRadius: 999,
         backgroundColor: '#ECFDF5',
         borderWidth: 1,
@@ -1550,15 +1659,33 @@ const styles = StyleSheet.create({
     },
     entryCountText: { color: '#047857', fontSize: 12, fontWeight: '700' },
     entryCountValue: { fontSize: 16, fontWeight: '900' },
-    summaryTable: {
-        marginTop: 16,
+    summaryPane: {
+        flex: 1,
         width: '100%',
+        marginTop: 8,
+        minHeight: 0,
+    },
+    summaryTable: {
+        width: '100%',
+        maxHeight: 248,
+        flexShrink: 1,
         borderWidth: 1,
         borderColor: '#e2e8f0',
         borderRadius: 12,
         overflow: 'hidden',
         backgroundColor: '#fff',
         ...boxShadow,
+    },
+    summaryScroll: {
+        maxHeight: 200,
+        flexGrow: 1,
+    },
+    summaryScrollHint: {
+        marginTop: 6,
+        fontSize: 10,
+        fontWeight: '600',
+        color: '#64748b',
+        textAlign: 'center',
     },
     summaryHeaderRow: {
         flexDirection: 'row',
@@ -1577,8 +1704,8 @@ const styles = StyleSheet.create({
     summaryCell: { fontSize: 12, color: '#334155' },
     section: {
         marginBottom: 16,
-        paddingHorizontal: 14,
-        paddingVertical: 14,
+        paddingHorizontal: 10,
+        paddingVertical: 12,
         borderRadius: 14,
         borderWidth: 1,
         borderColor: surveyTheme.sectionBorder,
@@ -1652,13 +1779,15 @@ const styles = StyleSheet.create({
     },
     disabledButton: { opacity: 0.5 },
     submitText: { color: 'white', fontWeight: '800', fontSize: 14, letterSpacing: 0.6, textTransform: 'uppercase' },
+    startPage: { flex: 1, backgroundColor: '#fafbfc', paddingHorizontal: 8, paddingTop: 10, paddingBottom: 8 },
+    startFixed: { alignItems: 'center', paddingBottom: 8, flexShrink: 0 },
     startContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 28 },
-    preStartFields: { width: '100%', marginBottom: 18 },
+    preStartFields: { width: '100%', marginBottom: 10 },
     startButton: {
         backgroundColor: '#059669',
         borderRadius: 999,
-        width: 136,
-        height: 136,
+        width: 112,
+        height: 112,
         justifyContent: 'center',
         alignItems: 'center',
         shadowColor: '#059669',
@@ -1709,7 +1838,7 @@ const styles = StyleSheet.create({
     },
     wardResolveWarn: { fontSize: 12, fontWeight: '600', color: '#B45309', marginBottom: 8 },
     preStartHelperTitle: {
-        marginTop: 22,
+        marginTop: 10,
         fontSize: 14,
         fontWeight: '800',
         color: '#475569',
@@ -1726,6 +1855,27 @@ const styles = StyleSheet.create({
         textAlign: 'center',
         maxWidth: 320,
         paddingHorizontal: 8,
+    },
+    refreshButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        alignSelf: 'stretch',
+        marginBottom: 14,
+        paddingVertical: 12,
+        paddingHorizontal: 14,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: '#cbd5e1',
+        backgroundColor: '#ffffff',
+        ...boxShadow,
+    },
+    refreshButtonText: {
+        fontSize: 13,
+        fontWeight: '800',
+        color: '#0f172a',
+        letterSpacing: 0.3,
     },
     footerNote: {
         marginTop: 8,

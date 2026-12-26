@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   Share,
   Platform,
-  Alert,
   ActivityIndicator,
 } from 'react-native';
 import MapView, { Callout, Marker, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
@@ -33,6 +32,7 @@ import {
 } from '../../helpers/volunteerAnalysisApi';
 import * as SecureStore from 'expo-secure-store';
 import ColumnFilterModal from './ColumnFilterModal';
+import ColumnPickerModal from './ColumnPickerModal';
 
 import {
   volunteerAnalysisSectionTitle,
@@ -41,7 +41,14 @@ import {
   volunteerRowSecondaryLabel,
   showSurveyorsMetric,
   cellForVolunteerRow,
+  MAP_FILTERS,
+  mapDateValue,
+  mapSurveyorValue,
+  mapWardValue,
+  mapBoothValue,
+  uniqueSorted,
   type AnalysisView,
+  type MapFilterKey,
 } from '../../helpers/volunteerAnalysisColumns';
 
 const VIEW_OPTIONS: { id: AnalysisView; label: string }[] = [
@@ -187,6 +194,9 @@ export default function VolunteerAnalysisPanel({
   const [tableLoading, setTableLoading] = useState(false);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>({});
   const [filterColumn, setFilterColumn] = useState<{ key: string; label: string } | null>(null);
+  const [columnPickerOpen, setColumnPickerOpen] = useState(false);
+  const [mapFilters, setMapFilters] = useState<ColumnFiltersState>({});
+  const [mapFilterColumn, setMapFilterColumn] = useState<{ key: MapFilterKey; label: string } | null>(null);
 
   const assemblyFilter = useMemo(() => singleAssemblyToMultiFilter(assembly), [assembly]);
   const wardFilter = useMemo(() => singleWardToMultiFilter(ward), [ward]);
@@ -266,11 +276,31 @@ export default function VolunteerAnalysisPanel({
   useEffect(() => {
     setTableOffset(0);
   }, [assembly, ward, view, sort, columnFilters]);
-  const gpsRows = useMemo(() => filtered.filter(hasGps), [filtered]);
+  useEffect(() => {
+    setMapFilters({});
+  }, [assembly, ward]);
+  const mapFilterOptions = useMemo(() => ({
+    date: uniqueSorted(filtered.map((row) => mapDateValue(row.created_at))),
+    surveyor: uniqueSorted(filtered.map((row) => mapSurveyorValue(row.surveyor_name, row.surveyor_mobile))),
+    ward: uniqueSorted(filtered.map((row) => mapWardValue(row.gba_ward))),
+    booth: uniqueSorted(filtered.map((row) => mapBoothValue(row.polling_station_number, row.polling_station_name))),
+  }), [filtered]);
+  const mapFiltered = useMemo(() => filtered.filter((row) => MAP_FILTERS.every(({ key }) => {
+    const selected = mapFilters[key];
+    if (!selected?.length) return true;
+    const value =
+      key === 'date' ? mapDateValue(row.created_at)
+        : key === 'surveyor' ? mapSurveyorValue(row.surveyor_name, row.surveyor_mobile)
+          : key === 'ward' ? mapWardValue(row.gba_ward)
+            : mapBoothValue(row.polling_station_number, row.polling_station_name);
+    return selected.includes(value);
+  })), [filtered, mapFilters]);
+  const gpsRows = useMemo(() => mapFiltered.filter(hasGps), [mapFiltered]);
+  const activeMapFilterCount = countActiveColumnFilters(mapFilters);
   const stats = useMemo(() => ({
     responses: filtered.length,
     surveyors: new Set(filtered.map((row) => `${text(row.surveyor_name, 'Unassigned surveyor')}::${text(row.surveyor_mobile, '-')}`)).size,
-    gps: gpsRows.length,
+    gps: filtered.filter(hasGps).length,
     wards: new Set(filtered.map((row) => row.gba_ward?.trim()).filter(Boolean)).size,
   }), [filtered, gpsRows]);
 
@@ -301,6 +331,19 @@ export default function VolunteerAnalysisPanel({
   };
 
   return <ScrollView style={styles.scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+    <ColumnPickerModal
+      visible={columnPickerOpen}
+      columns={tableColumns.map((col) => ({
+        key: col.key,
+        label: col.label,
+        activeCount: columnFilters[col.key]?.length,
+      }))}
+      onClose={() => setColumnPickerOpen(false)}
+      onSelect={(col) => {
+        setColumnPickerOpen(false);
+        setFilterColumn({ key: col.key, label: col.label });
+      }}
+    />
     {filterColumn ? (
       <ColumnFilterModal
         visible
@@ -334,6 +377,35 @@ export default function VolunteerAnalysisPanel({
         }}
       />
     ) : null}
+    {mapFilterColumn ? (
+      <ColumnFilterModal
+        visible
+        columnKey={mapFilterColumn.key}
+        columnLabel={mapFilterColumn.label}
+        selected={mapFilters[mapFilterColumn.key] ?? []}
+        onClose={() => setMapFilterColumn(null)}
+        onApply={(values) =>
+          setMapFilters((prev) => {
+            const next = { ...prev };
+            if (values.length) next[mapFilterColumn.key] = values;
+            else delete next[mapFilterColumn.key];
+            return next;
+          })
+        }
+        columnFilters={mapFilters}
+        fetchColumnValues={async (column, search, offset, limit) => {
+          const values = mapFilterOptions[column as MapFilterKey] ?? [];
+          const q = search.trim().toLowerCase();
+          const matched = values.filter((value) => !q || value.toLowerCase().includes(q));
+          return {
+            items: matched.slice(offset, offset + limit),
+            total: matched.length,
+            limit,
+            offset,
+          };
+        }}
+      />
+    ) : null}
     <View style={styles.intro}><View style={styles.introIcon}><Ionicons name="bar-chart-outline" size={20} color="#4F46E5" /></View><View style={styles.introText}><Text style={styles.title}>Volunteer Analysis</Text><Text style={styles.subtitle}>Survey activity, respondent coverage and captured GPS locations.</Text></View></View>
 
     <View style={styles.filterCard}>
@@ -353,19 +425,7 @@ export default function VolunteerAnalysisPanel({
       </View>
       <TouchableOpacity
         style={styles.exportButton}
-        onPress={() => {
-          Alert.alert(
-            'Column filter',
-            'Choose a column',
-            [
-              ...tableColumns.map((col) => ({
-                text: `${col.label}${columnFilters[col.key]?.length ? ` (${columnFilters[col.key]!.length})` : ''}`,
-                onPress: () => setFilterColumn(col),
-              })),
-              { text: 'Cancel', style: 'cancel' },
-            ],
-          );
-        }}
+        onPress={() => setColumnPickerOpen(true)}
       >
         <Text style={styles.exportText}>
           Column filters{activeFilterCount ? ` (${activeFilterCount})` : ''}
@@ -455,8 +515,30 @@ export default function VolunteerAnalysisPanel({
       ) : null}
     </View> : <View style={styles.mapCard}>
       <View style={styles.mapHeader}><View><Text style={styles.sectionTitle}>Captured location coverage</Text><Text style={styles.mapSub}>Tap a marker for respondent, surveyor, and booth details.</Text></View><TouchableOpacity onPress={onRefresh} style={styles.refresh}><Ionicons name="refresh-outline" size={16} color="#4338CA" /><Text style={styles.refreshText}>Refresh</Text></TouchableOpacity></View>
+      <View style={styles.mapFilterGrid}>
+        {MAP_FILTERS.map((filter) => {
+          const count = mapFilters[filter.key]?.length ?? 0;
+          return (
+            <TouchableOpacity
+              key={filter.key}
+              style={[styles.mapFilterBtn, count > 0 && styles.mapFilterBtnActive]}
+              onPress={() => setMapFilterColumn(filter)}
+            >
+              <Text style={[styles.mapFilterBtnText, count > 0 && styles.mapFilterBtnTextActive]}>
+                {filter.label}{count ? ` (${count})` : ''}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {activeMapFilterCount > 0 ? (
+        <TouchableOpacity onPress={() => setMapFilters({})}>
+          <Text style={styles.exportText}>Clear map filters ({activeMapFilterCount})</Text>
+        </TouchableOpacity>
+      ) : null}
+      <Text style={styles.mapSub}>{gpsRows.length} GPS point{gpsRows.length === 1 ? '' : 's'} match the map filters.</Text>
       <View style={styles.legend}><Legend color="#D946EF" label="Male" /><Legend color="#FB7185" label="Female" /><Legend color="#64748B" label="Other / not recorded" /></View>
-      {gpsRows.length ? <MapView key={`coverage-${assembly}-${ward}-${gpsRows.map((row) => row.id).join('-')}`} style={styles.map} provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined} initialRegion={mapRegion(gpsRows)}>
+      {gpsRows.length ? <MapView key={`coverage-${assembly}-${ward}-${JSON.stringify(mapFilters)}-${gpsRows.map((row) => row.id).join('-')}`} style={styles.map} provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined} initialRegion={mapRegion(gpsRows)}>
         {gpsRows.map((row) => <Marker key={row.id} coordinate={{ latitude: row.latitude as number, longitude: row.longitude as number }} pinColor={genderColor(row.interviewer_gender)}><Callout><View style={styles.callout}><Text style={styles.calloutTitle}>{text(row.interviewer_name, 'Unnamed respondent')}</Text><Text style={styles.calloutText}>Surveyor: {text(row.surveyor_name, 'Unassigned surveyor')}</Text><Text style={styles.calloutText}>Assembly: {text(row.assembly, 'Unassigned assembly')}</Text><Text style={styles.calloutText}>Ward: {text(row.gba_ward, 'Unassigned ward')}</Text><Text style={styles.calloutText}>Booth: {[row.polling_station_number, row.polling_station_name].map((part) => (part || '').trim()).filter(Boolean).join(' — ') || 'Booth not recorded'}</Text><Text style={styles.calloutText}>GPS: {(row.latitude as number).toFixed(5)}, {(row.longitude as number).toFixed(5)}</Text></View></Callout></Marker>)}
       </MapView> : <EmptyState label="No GPS-tagged survey responses for this selection." />}
     </View>}
@@ -471,7 +553,7 @@ function Legend({ color, label }: { color: string; label: string }) { return <Vi
 function EmptyState({ label }: { label: string }) { return <View style={styles.empty}><Ionicons name="location-outline" size={28} color="#94A3B8" /><Text style={styles.emptyText}>{label}</Text></View>; }
 
 const styles = StyleSheet.create({
-  scroll: { flex: 1 }, content: { padding: SCREEN_PADDING, paddingBottom: 30, gap: 12 },
+  scroll: { flex: 1 }, content: { padding: SCREEN_PADDING, paddingBottom: 48, gap: 12 },
   intro: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 3 }, introIcon: { width: 38, height: 38, borderRadius: 10, backgroundColor: '#EEF2FF', alignItems: 'center', justifyContent: 'center' }, introText: { flex: 1 }, title: { color: premium.text, fontSize: 18, fontWeight: '900' }, subtitle: { color: premium.textMuted, fontSize: 11, marginTop: 2, lineHeight: 16 },
   filterCard: { backgroundColor: premium.bgCard, borderRadius: premium.radius.md, borderWidth: 1, borderColor: premium.border, padding: 12 }, filterRow: { flexDirection: 'row', gap: 8 }, filterHalf: { flex: 1, minWidth: 0 }, exportButton: { minHeight: 42, borderRadius: 9, backgroundColor: '#EEF2FF', borderWidth: 1, borderColor: '#C7D2FE', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6, marginTop: 1 }, exportText: { color: '#4338CA', fontSize: 13, fontWeight: '800' },
   statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 }, stat: { width: '48%', flexGrow: 1, backgroundColor: premium.bgCard, borderRadius: premium.radius.md, borderWidth: 1, borderColor: premium.border, padding: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, statLabel: { color: premium.textMuted, fontWeight: '600', fontSize: 10 }, statValue: { color: premium.text, fontSize: 23, fontWeight: '900', marginTop: 4 }, statIcon: { width: 32, height: 32, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
@@ -479,6 +561,6 @@ const styles = StyleSheet.create({
   resultsCard: { backgroundColor: premium.bgCard, borderRadius: premium.radius.md, borderWidth: 1, borderColor: premium.border, overflow: 'hidden' }, sectionTitle: { color: premium.text, fontSize: 15, fontWeight: '900' }, resultRow: { padding: 13, borderTopWidth: 1, borderTopColor: '#F1F5F9' }, resultHeading: { flexDirection: 'row', alignItems: 'center', gap: 9 }, personBadge: { height: 34, width: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: '#4F46E5' }, personBadgeText: { color: '#fff', fontWeight: '900' }, resultHeadingText: { flex: 1, minWidth: 0 }, resultName: { fontSize: 14, color: premium.text, fontWeight: '800' }, resultMeta: { color: premium.textMuted, fontSize: 11, marginTop: 2 }, responseBadge: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: '#EEF2FF', alignItems: 'center' }, responseBadgeValue: { color: '#4338CA', fontSize: 14, fontWeight: '900' }, responseBadgeLabel: { color: '#6366F1', fontSize: 8, fontWeight: '700' }, metricRow: { flexDirection: 'row', gap: 6, marginTop: 11, flexWrap: 'wrap' }, metric: { paddingHorizontal: 7, paddingVertical: 5, borderRadius: 7, backgroundColor: '#F8FAFC', flexDirection: 'row', gap: 3, alignItems: 'center' }, metricValue: { fontWeight: '900', fontSize: 12 }, metricLabel: { color: premium.textMuted, fontWeight: '700', fontSize: 10 },
   latest: { marginTop: 10, color: premium.textMuted, fontSize: 10 },
   surveyorList: { marginTop: 8, color: premium.textMuted, fontSize: 10, lineHeight: 15 },
-  mapCard: { backgroundColor: premium.bgCard, borderRadius: premium.radius.md, borderWidth: 1, borderColor: premium.border, padding: 12 }, mapHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }, mapSub: { color: premium.textMuted, fontSize: 10, marginTop: 3 }, refresh: { flexDirection: 'row', gap: 4, alignItems: 'center', padding: 6 }, refreshText: { color: '#4338CA', fontWeight: '800', fontSize: 11 }, legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 11, marginBottom: 10 }, legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 }, legendDot: { width: 8, height: 8, borderRadius: 4 }, legendText: { color: premium.textMuted, fontSize: 9, fontWeight: '700' }, map: { height: 390, borderRadius: 10, overflow: 'hidden' }, callout: { width: 220, padding: 4 }, calloutTitle: { color: '#0F172A', fontSize: 14, fontWeight: '900', marginBottom: 6 }, calloutText: { color: '#475569', fontSize: 11, lineHeight: 17 },
+  mapCard: { backgroundColor: premium.bgCard, borderRadius: premium.radius.md, borderWidth: 1, borderColor: premium.border, padding: 12 }, mapHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }, mapSub: { color: premium.textMuted, fontSize: 10, marginTop: 3 }, refresh: { flexDirection: 'row', gap: 4, alignItems: 'center', padding: 6 }, refreshText: { color: '#4338CA', fontWeight: '800', fontSize: 11 }, mapFilterGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }, mapFilterBtn: { width: '48%', flexGrow: 1, minHeight: 40, borderRadius: 9, borderWidth: 1, borderColor: '#C7D2FE', backgroundColor: '#EEF2FF', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 }, mapFilterBtnActive: { backgroundColor: '#4338CA', borderColor: '#4338CA' }, mapFilterBtnText: { color: '#4338CA', fontSize: 12, fontWeight: '800' }, mapFilterBtnTextActive: { color: '#fff' }, legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 11, marginBottom: 10 }, legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 }, legendDot: { width: 8, height: 8, borderRadius: 4 }, legendText: { color: premium.textMuted, fontSize: 9, fontWeight: '700' }, map: { height: 390, borderRadius: 10, overflow: 'hidden' }, callout: { width: 220, padding: 4 }, calloutTitle: { color: '#0F172A', fontSize: 14, fontWeight: '900', marginBottom: 6 }, calloutText: { color: '#475569', fontSize: 11, lineHeight: 17 },
   empty: { minHeight: 180, borderRadius: 10, borderWidth: 1, borderStyle: 'dashed', borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center', padding: 22, gap: 7 }, emptyText: { color: premium.textMuted, fontSize: 12, textAlign: 'center' },
 });

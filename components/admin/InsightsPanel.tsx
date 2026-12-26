@@ -1,16 +1,35 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState, useCallback, useEffect } from 'react';
 import { View, Text, ScrollView, StyleSheet, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import axios from 'axios';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
+import { API_URL } from '../../constants/config';
 import PieDonutChart from '../PieDonutChart';
+import CustomDropdown, { type DropdownOption } from '../CustomDropdown';
 import { buildFieldDistribution } from '../../helpers/surveyAnalytics';
 import type { SurveyResponseRow } from '../../helpers/fieldRecords';
 import { downloadPieChartsAsPdf } from '../../helpers/pieChartPdfExport';
+import type { SurveyorProfile } from '../../helpers/surveyorSession';
+import {
+  isAssemblyScopedAdmin,
+  lockedAssemblyLabel,
+  matchesLockedAssemblyName,
+} from '../../helpers/adminAssemblyScope';
+import {
+  buildWardToAssemblyMap,
+  effectiveAssembly,
+  type AssemblyRef,
+  type WardAssemblyRef,
+} from '../../helpers/surveyAssembly';
 
 type Props = {
   data: SurveyResponseRow[];
+  adminProfile?: SurveyorProfile | null;
 };
+
+const ALL = '__all__';
+const UNASSIGNED = '__unassigned__';
 
 function StatCard({
   icon,
@@ -60,24 +79,107 @@ function buildPartySlices(data: SurveyResponseRow[]) {
   return head;
 }
 
-export default function InsightsPanel({ data }: Props) {
+export default function InsightsPanel({ data, adminProfile }: Props) {
+  const [assembly, setAssembly] = useState(ALL);
+  const [ward, setWard] = useState(ALL);
+  const [wardToAssembly, setWardToAssembly] = useState<Map<string, string>>(() => new Map());
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      axios.get(`${API_URL}/api/wards`),
+      axios.get(`${API_URL}/api/assemblies`),
+    ])
+      .then(([wardsRes, assembliesRes]) => {
+        if (!active) return;
+        const wards = Array.isArray(wardsRes.data) ? (wardsRes.data as WardAssemblyRef[]) : [];
+        const assemblies = Array.isArray(assembliesRes.data) ? (assembliesRes.data as AssemblyRef[]) : [];
+        setWardToAssembly(buildWardToAssemblyMap(wards, assemblies));
+      })
+      .catch(() => {
+        if (active) setWardToAssembly(new Map());
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const lockLabel = lockedAssemblyLabel(adminProfile);
+    if (lockLabel) {
+      setAssembly(lockLabel);
+      setWard(ALL);
+    }
+  }, [adminProfile]);
+
+  const assemblyForRow = useCallback(
+    (row: SurveyResponseRow) => effectiveAssembly(row, wardToAssembly),
+    [wardToAssembly],
+  );
+
+  const assemblyOptions = useMemo<DropdownOption[]>(() => {
+    let names = Array.from(new Set(data.map((row) => assemblyForRow(row)).filter(Boolean)));
+    const lockLabel = lockedAssemblyLabel(adminProfile);
+    if (lockLabel) {
+      names = names.filter((name) => matchesLockedAssemblyName(name, adminProfile));
+    }
+    return [
+      ...(!isAssemblyScopedAdmin(adminProfile)
+        ? [{ id: ALL, label: `All Assemblies (${data.length})` }]
+        : []),
+      ...names.sort().map((name) => ({
+        id: name,
+        label: `${name} (${data.filter((row) => assemblyForRow(row) === name).length})`,
+      })),
+      ...(!isAssemblyScopedAdmin(adminProfile) && data.some((row) => !assemblyForRow(row))
+        ? [{ id: UNASSIGNED, label: 'Unassigned Assembly' }]
+        : []),
+    ];
+  }, [data, assemblyForRow, adminProfile]);
+
+  const assemblyScoped = useMemo(() => {
+    if (assembly === ALL) return data;
+    if (assembly === UNASSIGNED) return data.filter((row) => !assemblyForRow(row));
+    return data.filter((row) => assemblyForRow(row) === assembly);
+  }, [data, assembly, assemblyForRow]);
+
+  const wardOptions = useMemo<DropdownOption[]>(() => {
+    const names = Array.from(new Set(assemblyScoped.map((row) => row.gba_ward?.trim()).filter(Boolean))) as string[];
+    return [
+      { id: ALL, label: `All Wards (${assemblyScoped.length})` },
+      ...names.sort().map((name) => ({
+        id: name,
+        label: `${name} (${assemblyScoped.filter((row) => row.gba_ward?.trim() === name).length})`,
+      })),
+      ...(assemblyScoped.some((row) => !row.gba_ward?.trim())
+        ? [{ id: UNASSIGNED, label: 'Unassigned Ward' }]
+        : []),
+    ];
+  }, [assemblyScoped]);
+
+  const filteredData = useMemo(() => {
+    if (ward === ALL) return assemblyScoped;
+    if (ward === UNASSIGNED) return assemblyScoped.filter((row) => !row.gba_ward?.trim());
+    return assemblyScoped.filter((row) => row.gba_ward?.trim() === ward);
+  }, [assemblyScoped, ward]);
+
   const genderData = useMemo(
-    () => buildFieldDistribution(data, (row) => row.interviewer_gender ?? null),
-    [data],
+    () => buildFieldDistribution(filteredData, (row) => row.interviewer_gender ?? null),
+    [filteredData],
   );
   const casteData = useMemo(
-    () => buildFieldDistribution(data, (row) => row.interviewer_caste ?? null),
-    [data],
+    () => buildFieldDistribution(filteredData, (row) => row.interviewer_caste ?? null),
+    [filteredData],
   );
   const educationData = useMemo(
-    () => buildFieldDistribution(data, (row) => row.interviewer_education ?? null),
-    [data],
+    () => buildFieldDistribution(filteredData, (row) => row.interviewer_education ?? null),
+    [filteredData],
   );
-  const partyData = useMemo(() => buildPartySlices(data), [data]);
+  const partyData = useMemo(() => buildPartySlices(filteredData), [filteredData]);
 
-  const totalResponses = data.length;
-  const uniqueWards = new Set(data.map((r) => r.gba_ward).filter(Boolean)).size;
-  const uniqueSurveyors = new Set(data.map((r) => r.surveyor_name).filter(Boolean)).size;
+  const totalResponses = filteredData.length;
+  const uniqueWards = new Set(filteredData.map((r) => r.gba_ward).filter(Boolean)).size;
+  const uniqueSurveyors = new Set(filteredData.map((r) => r.surveyor_name).filter(Boolean)).size;
   const topAnswer =
     [...genderData, ...casteData, ...partyData].sort((a, b) => b.value - a.value)[0]?.name ?? 'N/A';
 
@@ -92,26 +194,34 @@ export default function InsightsPanel({ data }: Props) {
     [genderData, casteData, educationData, partyData],
   );
 
+  const scopeLabel = useMemo(() => {
+    const assemblyLabel = assembly === ALL ? 'All assemblies' : assembly === UNASSIGNED ? 'Unassigned assembly' : assembly;
+    const wardLabel = ward === ALL ? 'All wards' : ward === UNASSIGNED ? 'Unassigned ward' : ward;
+    return `${assemblyLabel} · ${wardLabel}`;
+  }, [assembly, ward]);
+
   const [pdfBusy, setPdfBusy] = useState(false);
 
   const onDownloadPdf = useCallback(async () => {
     if (pdfBusy) return;
     setPdfBusy(true);
     try {
-      await downloadPieChartsAsPdf(chartSections, 'insights_pie-charts.pdf', 'Loaded responses');
+      await downloadPieChartsAsPdf(chartSections, 'insights_pie-charts.pdf', scopeLabel);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not export PDF.';
       Alert.alert('Download', message);
     } finally {
       setPdfBusy(false);
     }
-  }, [chartSections, pdfBusy]);
+  }, [chartSections, pdfBusy, scopeLabel]);
 
   return (
     <ScrollView
       style={styles.scroll}
       contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator
     >
       <View style={styles.titleRow}>
         <View style={{ flex: 1 }}>
@@ -134,6 +244,34 @@ export default function InsightsPanel({ data }: Props) {
             )}
           </Pressable>
         ) : null}
+      </View>
+
+      <View style={styles.scopeCard}>
+        <Text style={styles.scopeTitle}>Insights scope</Text>
+        <Text style={styles.scopeSub}>Assembly and ward filters apply to every chart below.</Text>
+        <CustomDropdown
+          label="Assembly"
+          value={assembly}
+          onChange={(value) => {
+            setAssembly(String(value));
+            setWard(ALL);
+          }}
+          placeholder="All Assemblies"
+          options={assemblyOptions}
+          disabled={isAssemblyScopedAdmin(adminProfile)}
+          search
+          searchPlaceholder="Search assemblies…"
+        />
+        <CustomDropdown
+          label="Ward"
+          value={ward}
+          onChange={(value) => setWard(String(value))}
+          placeholder="All Wards"
+          options={wardOptions}
+          disabled={wardOptions.length <= 1}
+          search
+          searchPlaceholder="Search wards…"
+        />
       </View>
 
       <View style={styles.statsGrid}>
@@ -159,7 +297,7 @@ export default function InsightsPanel({ data }: Props) {
 
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
-  content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 24 },
+  content: { paddingHorizontal: SCREEN_PADDING, paddingBottom: 48 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginBottom: 2 },
   pdfBtn: {
     flexDirection: 'row',
@@ -178,6 +316,16 @@ const styles = StyleSheet.create({
   pdfBtnText: { fontSize: 11, fontWeight: '800', color: '#4338CA' },
   heading: { fontSize: 16, fontWeight: '900', color: premium.text, marginBottom: 2 },
   sub: { fontSize: 11, color: premium.textMuted, marginBottom: 10, lineHeight: 16 },
+  scopeCard: {
+    backgroundColor: '#EEF2FF',
+    borderRadius: premium.radius.md,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    padding: 12,
+    marginBottom: 10,
+  },
+  scopeTitle: { fontSize: 13, fontWeight: '800', color: premium.text, marginBottom: 2 },
+  scopeSub: { fontSize: 11, color: premium.textMuted, marginBottom: 8, lineHeight: 16 },
   statsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
