@@ -21,6 +21,7 @@ import WardFilterSelect from './WardFilterSelect';
 import ColumnFilterModal from './ColumnFilterModal';
 import ColumnPickerModal from './ColumnPickerModal';
 import {
+  canBulkMutateFieldRecords,
   canExportFieldRecords,
   canMutateFieldRecords,
   canViewFieldRecordAudio,
@@ -84,6 +85,8 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
   const audioPlayerMode = canViewFieldRecordAudio(adminProfile);
   const canExport = canExportFieldRecords(adminProfile);
   const canMutate = canMutateFieldRecords(adminProfile);
+  const canBulkMutate = canBulkMutateFieldRecords(adminProfile);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [wards, setWards] = useState<Ward[]>([]);
   const [selectedWard, setSelectedWard] = useState<string>(ALL_WARDS);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all');
@@ -208,6 +211,66 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
     }
   };
 
+  const toggleSelected = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const reviewSelected = (review_status: 'approved' | 'rejected') => {
+    if (!canBulkMutate || selectedIds.size === 0) return;
+    const verb = review_status === 'approved' ? 'Approve' : 'Reject';
+    Alert.alert(`${verb} records`, `${verb} ${selectedIds.size} selected record(s)?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: verb,
+        onPress: async () => {
+          const token = await SecureStore.getItemAsync('token');
+          if (!token) return;
+          try {
+            await axios.patch(
+              `${API_URL}/api/responses/review-bulk`,
+              { ids: Array.from(selectedIds), review_status },
+              { headers: { Authorization: `Bearer ${token}` } },
+            );
+            setSelectedIds(new Set());
+            await loadPage();
+          } catch {
+            Alert.alert(verb, `Could not ${verb.toLowerCase()} selected records.`);
+          }
+        },
+      },
+    ]);
+  };
+
+  const deleteSelected = () => {
+    if (!canBulkMutate || selectedIds.size === 0) return;
+    Alert.alert('Delete records', `Move ${selectedIds.size} selected record(s) to Deleted Entries? You can restore them later.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          const token = await SecureStore.getItemAsync('token');
+          if (!token) return;
+          try {
+            await axios.delete(`${API_URL}/api/responses`, {
+              data: { ids: Array.from(selectedIds) },
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            setSelectedIds(new Set());
+            await loadPage();
+          } catch {
+            Alert.alert('Delete', 'Could not delete selected records.');
+          }
+        },
+      },
+    ]);
+  };
+
   const deleteRecord = (id: number) => {
     if (deletedOnly) {
       Alert.alert('Restore record', 'Restore this submission? It will behave like a normal entry again.', [
@@ -329,6 +392,20 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
     return (
       <View style={styles.card}>
         <View style={styles.cardTop}>
+          {canBulkMutate && !deletedOnly ? (
+            <TouchableOpacity
+              style={styles.selectBox}
+              onPress={() => toggleSelected(item.id)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selectedIds.has(item.id) }}
+            >
+              <Ionicons
+                name={selectedIds.has(item.id) ? 'checkbox' : 'square-outline'}
+                size={20}
+                color={selectedIds.has(item.id) ? '#4338CA' : '#94A3B8'}
+              />
+            </TouchableOpacity>
+          ) : null}
           <View style={styles.cardTitleBlock}>
             <View style={styles.idRow}>
               <Text style={styles.recordId}>#{item.id}</Text>
@@ -524,6 +601,20 @@ export default function FieldRecordsPanel({ adminProfile, deletedOnly = false }:
       <View style={styles.countBadge}>
         <Text style={styles.countBadgeText}>{total} matching · {scopedTotal} total</Text>
       </View>
+      {canBulkMutate && !deletedOnly && selectedIds.size > 0 ? (
+        <View style={styles.bulkRow}>
+          <Text style={styles.bulkCount}>{selectedIds.size} selected</Text>
+          <TouchableOpacity style={styles.bulkApprove} onPress={() => reviewSelected('approved')}>
+            <Text style={styles.bulkApproveText}>Approve</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.bulkReject} onPress={() => reviewSelected('rejected')}>
+            <Text style={styles.bulkRejectText}>Reject</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.bulkDelete} onPress={deleteSelected}>
+            <Text style={styles.bulkDeleteText}>Delete</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       {fetchError ? <Text style={styles.filterNoteError}>{fetchError}</Text> : null}
       {loadingQuestions && selectedWard ? (
         <Text style={styles.filterNote}>Loading ward question columns…</Text>
@@ -699,6 +790,22 @@ const styles = StyleSheet.create({
   reviewRejectText: { fontSize: 11, fontWeight: '800', color: '#B91C1C' },
   reviewActionTextActive: { color: '#fff' },
   reviewDelete: { fontSize: 11, fontWeight: '800', color: '#64748B' },
+  selectBox: { paddingRight: 8, paddingTop: 2 },
+  bulkRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: SCREEN_PADDING,
+    paddingBottom: 8,
+  },
+  bulkCount: { fontSize: 12, fontWeight: '800', color: '#3730A3' },
+  bulkApprove: { borderRadius: 8, backgroundColor: '#ECFDF5', paddingHorizontal: 10, paddingVertical: 6 },
+  bulkApproveText: { fontSize: 12, fontWeight: '800', color: '#047857' },
+  bulkReject: { borderRadius: 8, backgroundColor: '#FFFBEB', paddingHorizontal: 10, paddingVertical: 6 },
+  bulkRejectText: { fontSize: 12, fontWeight: '800', color: '#B45309' },
+  bulkDelete: { borderRadius: 8, backgroundColor: '#FEF2F2', paddingHorizontal: 10, paddingVertical: 6 },
+  bulkDeleteText: { fontSize: 12, fontWeight: '800', color: '#B91C1C' },
   filterRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',

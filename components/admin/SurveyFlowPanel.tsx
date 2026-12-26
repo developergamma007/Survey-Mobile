@@ -10,10 +10,12 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  Share,
+  Switch,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
-import { API_URL } from '../../constants/config';
+import { ADMIN_WEB_URL, API_URL } from '../../constants/config';
 import { SCREEN_PADDING } from '../../constants/layout';
 import { premium } from '../../constants/premiumTheme';
 import {
@@ -33,11 +35,14 @@ interface Ward {
   id: number;
   ward_name_en: string;
   assembly_no?: number | null;
+  is_active?: boolean;
+  form_link_enabled?: boolean;
 }
 
 interface AssemblyRow {
   assembly_no: number;
   assembly_name_en: string | null;
+  is_active?: boolean;
 }
 
 interface Question {
@@ -58,15 +63,27 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
   const [newWardName, setNewWardName] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showInactive, setShowInactive] = useState(false);
 
   useEffect(() => {
     fetchWards();
     fetchAssemblies();
-  }, []);
+  }, [showInactive]);
 
-  const fetchAssemblies = async () => {
+  const inactiveQuery = showInactive ? '?include_inactive=true' : '';
+
+  const authHeaders = async () => {
+    const token = await SecureStore.getItemAsync('token');
+    if (!token) throw new Error('Not signed in');
+    return { Authorization: `Bearer ${token}` };
+  };
+
+  const apiError = (e: unknown, fallback: string) =>
+    axios.isAxiosError(e) ? String(e.response?.data?.detail || fallback) : fallback;
+
+  const fetchAssemblies = async (includeInactive = showInactive) => {
     try {
-      const res = await axios.get(`${API_URL}/api/assemblies`);
+      const res = await axios.get(`${API_URL}/api/assemblies${includeInactive ? '?include_inactive=true' : ''}`);
       if (Array.isArray(res.data)) setAssemblies(filterAssembliesForAdmin(res.data, adminProfile));
     } catch {
       setAssemblies([]);
@@ -184,15 +201,154 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
     );
   };
 
-  const fetchWards = async () => {
+  const fetchWards = async (includeInactive = showInactive) => {
     setLoading(true);
     try {
-      const res = await axios.get(`${API_URL}/api/wards`);
+      const res = await axios.get(`${API_URL}/api/wards${includeInactive ? '?include_inactive=true' : ''}`);
       if (Array.isArray(res.data)) setWards(res.data);
     } catch {
       Alert.alert('Error', 'Failed to fetch wards');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const selectedAssembly = assemblies.find((row) => row.assembly_no === selectedAssemblyNo) ?? null;
+
+  const deactivateSelectedAssembly = () => {
+    if (selectedAssemblyNo == null) {
+      Alert.alert('Deactivate assembly', 'Select an assembly first.');
+      return;
+    }
+    const label = selectedAssembly?.assembly_name_en?.trim() || `Assembly ${selectedAssemblyNo}`;
+    Alert.alert('Deactivate assembly', `Deactivate "${label}"? Its wards will also be deactivated.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Deactivate',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await axios.patch(`${API_URL}/api/assemblies/${selectedAssemblyNo}/deactivate`, null, {
+              headers: await authHeaders(),
+            });
+            setShowInactive(true);
+            setSelectedWard(null);
+            await fetchAssemblies(true);
+            await fetchWards(true);
+            Alert.alert('Deactivate assembly', 'Assembly deactivated.');
+          } catch (e: unknown) {
+            Alert.alert('Deactivate assembly', apiError(e, 'Could not deactivate assembly'));
+          }
+        },
+      },
+    ]);
+  };
+
+  const reactivateSelectedAssembly = () => {
+    if (selectedAssemblyNo == null) {
+      Alert.alert('Re-activate assembly', 'Select an assembly first.');
+      return;
+    }
+    Alert.alert('Re-activate assembly', `Re-activate assembly ${selectedAssemblyNo}? Its wards and booths will be active again.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Re-activate',
+        onPress: async () => {
+          try {
+            await axios.patch(`${API_URL}/api/assemblies/${selectedAssemblyNo}/activate`, null, {
+              headers: await authHeaders(),
+            });
+            await fetchAssemblies();
+            await fetchWards();
+            Alert.alert('Re-activate assembly', 'Assembly re-activated.');
+          } catch (e: unknown) {
+            Alert.alert('Re-activate assembly', apiError(e, 'Could not re-activate assembly'));
+          }
+        },
+      },
+    ]);
+  };
+
+  const deactivateSelectedWard = () => {
+    if (!selectedWard) return;
+    Alert.alert('Deactivate ward', `Deactivate "${selectedWard.ward_name_en}"? New surveys for this ward will be blocked.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Deactivate',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await axios.patch(`${API_URL}/api/wards/${selectedWard.id}/deactivate`, null, {
+              headers: await authHeaders(),
+            });
+            setShowInactive(true);
+            setSelectedWard({ ...selectedWard, is_active: false });
+            await fetchWards(true);
+            Alert.alert('Deactivate ward', 'Ward deactivated.');
+          } catch (e: unknown) {
+            Alert.alert('Deactivate ward', apiError(e, 'Could not deactivate ward'));
+          }
+        },
+      },
+    ]);
+  };
+
+  const reactivateSelectedWard = () => {
+    if (!selectedWard) return;
+    Alert.alert('Re-activate ward', `Re-activate "${selectedWard.ward_name_en}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Re-activate',
+        onPress: async () => {
+          try {
+            await axios.patch(`${API_URL}/api/wards/${selectedWard.id}/activate`, null, {
+              headers: await authHeaders(),
+            });
+            setSelectedWard({ ...selectedWard, is_active: true });
+            await fetchAssemblies();
+            await fetchWards();
+            Alert.alert('Re-activate ward', 'Ward re-activated.');
+          } catch (e: unknown) {
+            Alert.alert('Re-activate ward', apiError(e, 'Could not re-activate ward'));
+          }
+        },
+      },
+    ]);
+  };
+
+  const setWardFormLink = (ward: Ward, enabled: boolean) => {
+    Alert.alert(
+      enabled ? 'Enable form link' : 'Disable form link',
+      `${enabled ? 'Enable' : 'Disable'} the survey form link for "${ward.ward_name_en}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: enabled ? 'Enable' : 'Disable',
+          style: enabled ? 'default' : 'destructive',
+          onPress: async () => {
+            try {
+              await axios.patch(
+                `${API_URL}/api/wards/${ward.id}/form-link`,
+                { enabled },
+                { headers: await authHeaders() },
+              );
+              if (selectedWard?.id === ward.id) setSelectedWard({ ...ward, form_link_enabled: enabled });
+              await fetchWards();
+            } catch (e: unknown) {
+              Alert.alert('Form link', apiError(e, 'Could not update form link'));
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const copyWardLink = async (wardName: string) => {
+    const url = `${ADMIN_WEB_URL}/w/${encodeURIComponent(wardName)}`;
+    try {
+      await Share.share({ message: url });
+    } catch {
+      Alert.alert('Copy Link', url);
     }
   };
 
@@ -237,7 +393,11 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
     }
   };
 
-  const scopedWards = filterWardsForAdmin(wards, adminProfile);
+  const scopedWards = filterWardsForAdmin(wards, adminProfile).filter((ward) => {
+    if (selectedAssemblyNo != null && ward.assembly_no !== selectedAssemblyNo) return false;
+    if (!showInactive && ward.is_active === false) return false;
+    return true;
+  });
 
   const importBoothsExcel = async () => {
     if (!selectedWard) return;
@@ -338,9 +498,15 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
               </TouchableOpacity>
             </View>
 
+            <View style={styles.inactiveRow}>
+              <Text style={styles.boothHint}>Show inactive assemblies & wards</Text>
+              <Switch value={showInactive} onValueChange={setShowInactive} />
+            </View>
             <Text style={styles.sectionTitle}>Delete assembly</Text>
             <Text style={styles.boothHint}>Select one assembly, then confirm twice before it is removed.</Text>
-            {assemblies.map((assembly) => {
+            {assemblies
+              .filter((assembly) => showInactive || assembly.is_active !== false)
+              .map((assembly) => {
               const active = selectedAssemblyNo === assembly.assembly_no;
               return (
                 <TouchableOpacity
@@ -350,10 +516,24 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
                 >
                   <Text style={styles.wardName}>
                     {assembly.assembly_name_en || `Assembly ${assembly.assembly_no}`} ({assembly.assembly_no})
+                    {assembly.is_active === false ? ' · inactive' : ''}
                   </Text>
                 </TouchableOpacity>
               );
             })}
+            {selectedAssembly?.is_active === false ? (
+              <TouchableOpacity style={styles.reactivateBtn} onPress={reactivateSelectedAssembly}>
+                <Text style={styles.reactivateBtnText}>
+                  {selectedAssemblyNo != null ? `Re-activate assembly ${selectedAssemblyNo}` : 'Re-activate assembly'}
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity style={styles.deactivateBtn} onPress={deactivateSelectedAssembly}>
+                <Text style={styles.deactivateBtnText}>
+                  {selectedAssemblyNo != null ? `Deactivate assembly ${selectedAssemblyNo}` : 'Deactivate assembly'}
+                </Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={styles.deleteAssemblyBtn} onPress={deleteSelectedAssembly}>
               <Text style={styles.deleteAssemblyBtnText}>
                 {selectedAssemblyNo != null ? `Delete assembly ${selectedAssemblyNo}` : 'Delete assembly'}
@@ -377,7 +557,23 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
                   fetchQuestions(ward.ward_name_en);
                 }}
               >
-                <Text style={styles.wardName}>{ward.ward_name_en}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.wardName}>
+                    {ward.ward_name_en}
+                    {ward.is_active === false ? ' · inactive' : ''}
+                    {ward.form_link_enabled === false ? ' · link off' : ''}
+                  </Text>
+                  <View style={styles.linkRow}>
+                    <TouchableOpacity onPress={() => void copyWardLink(ward.ward_name_en)}>
+                      <Text style={styles.linkAction}>Copy Link</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => setWardFormLink(ward, ward.form_link_enabled === false)}>
+                      <Text style={styles.linkAction}>
+                        {ward.form_link_enabled === false ? 'Enable link' : 'Disable link'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
                 <Ionicons name="chevron-forward" size={20} color={premium.textLight} />
               </TouchableOpacity>
             ))}
@@ -403,6 +599,23 @@ export default function SurveyFlowPanel({ adminProfile }: { adminProfile?: Surve
                 ) : (
                   <Text style={styles.primaryBtnText}>Choose Excel file</Text>
                 )}
+              </TouchableOpacity>
+              {selectedWard.is_active === false ? (
+                <TouchableOpacity style={styles.reactivateBtn} onPress={reactivateSelectedWard}>
+                  <Text style={styles.reactivateBtnText}>Re-activate ward</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity style={styles.deactivateBtn} onPress={deactivateSelectedWard}>
+                  <Text style={styles.deactivateBtnText}>Deactivate ward</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.deleteAudioBtn}
+                onPress={() => setWardFormLink(selectedWard, selectedWard.form_link_enabled === false)}
+              >
+                <Text style={styles.deleteAudioBtnText}>
+                  {selectedWard.form_link_enabled === false ? 'Enable form link' : 'Disable form link'}
+                </Text>
               </TouchableOpacity>
             </View>
 
@@ -709,4 +922,32 @@ const styles = StyleSheet.create({
     backgroundColor: '#F8FAFC',
   },
   deleteAudioBtnText: { color: '#334155', fontWeight: '800', fontSize: 13 },
+  deactivateBtn: {
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: premium.radius.md,
+    padding: 12,
+    alignItems: 'center',
+    marginBottom: 12,
+    backgroundColor: '#FFFBEB',
+  },
+  deactivateBtnText: { color: '#92400E', fontWeight: '800', fontSize: 13 },
+  reactivateBtn: {
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: premium.radius.md,
+    padding: 12,
+    alignItems: 'center',
+    marginBottom: 12,
+    backgroundColor: '#ECFDF5',
+  },
+  reactivateBtnText: { color: '#047857', fontWeight: '800', fontSize: 13 },
+  inactiveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  linkRow: { flexDirection: 'row', gap: 12, marginTop: 4 },
+  linkAction: { color: '#4338CA', fontWeight: '800', fontSize: 11 },
 });

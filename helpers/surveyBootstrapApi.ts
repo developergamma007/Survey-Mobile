@@ -45,6 +45,11 @@ export async function fetchSurveyBootstrap(wardLink: string): Promise<SurveyBoot
     await cacheBootstrap(wardLink, res.data);
     return res.data;
   } catch (error) {
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    if (status === 403) {
+      const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
+      throw new Error(typeof detail === "string" && detail.trim() ? detail : "This survey form link is disabled.");
+    }
     const cached = await loadCachedBootstrap(wardLink);
     if (cached) return cached;
     throw error;

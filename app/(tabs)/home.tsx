@@ -59,8 +59,10 @@ import {
 import {
     enqueueOfflineSubmission,
     isLikelyOfflineError,
+    persistSurveyRecording,
     processOfflineQueue,
     recordSyncedSubmission,
+    releasePersistedSurveyRecording,
 } from '../../helpers/offlineQueue';
 import {
     cacheAssemblies,
@@ -589,8 +591,17 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     pollingStationNumber: '',
                     dynamicAnswers: {},
                 }));
-            } catch {
+            } catch (err) {
                 if (!cancelled) {
+                    const detail = err instanceof Error ? err.message : "";
+                    if (/disabled/i.test(detail)) {
+                        setWardResolveError(detail);
+                        setWards([]);
+                        setAssemblies([]);
+                        setBooths([]);
+                        setDynamicQuestions([]);
+                        return;
+                    }
                     const wardId = form.gbaWardId || sessionScope?.wardId || 0;
                     const cachedBooths = wardId ? await loadCachedBooths(wardId) : [];
                     const cachedQuestions = await loadCachedQuestions(form.gbaWard || sessionScope?.wardName || linkedWardName);
@@ -841,7 +852,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 return;
             }
 
-            const uri = await stopRecording();
+            const rawUri = await stopRecording();
             const wardName = form.gbaWard;
 
             const voter = selectedVoter ?? ({} as VoterSuggestion);
@@ -874,6 +885,9 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     ? globalThis.crypto.randomUUID()
                     : `mobile-${Date.now()}-${Math.random().toString(16).slice(2)}`);
             if (!clientSubmissionId) setClientSubmissionId(submissionId);
+            const uri = rawUri
+                ? ((await persistSurveyRecording(rawUri, submissionId)) ?? rawUri)
+                : null;
 
             const payload = {
                 ...form,
@@ -952,6 +966,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                 };
                 await axios.post(`${API_URL}/surveys`, fullPayload, { headers, timeout: 120_000 });
                 await recordSyncedSubmission(payload);
+                await releasePersistedSurveyRecording(submissionId);
             } catch (submitErr) {
                 if (isLikelyOfflineError(submitErr)) {
                     await enqueueOfflineSubmission(payload, uri);
@@ -1104,23 +1119,29 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
         setClientSubmissionId(null);
         setSurveySubmitted(false);
         submitAttemptRef.current = false;
+        setSubmitting(false);
+        setLocation(null);
         setIsSurveyStarted(false);
     };
 
     const handleRefreshSurvey = () => {
         Alert.alert(
             'Refresh survey',
-            'Discard this survey and start a new one?',
+            'Discard this survey and start a new one? The current recording and answers will be cleared.',
             [
                 { text: 'Cancel', style: 'cancel' },
                 {
                     text: 'Refresh',
                     style: 'destructive',
                     onPress: async () => {
+                        const submissionId = clientSubmissionId;
                         try {
                             await stopRecording();
                         } catch {
                             /* recording may already be stopped */
+                        }
+                        if (submissionId) {
+                            await releasePersistedSurveyRecording(submissionId);
                         }
                         clearCurrentSurveyForm();
                         if (form.gbaWardId) {
@@ -1177,7 +1198,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
     if (!linkedWardName && !sessionScope) {
         return (
             <SurveyCardShell displayName={displayName} onSignOut={handleSignOut} onOpenLogs={() => router.push('/logs' as '/login')}>
-                <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+                <ScrollView style={styles.body} contentContainerStyle={[styles.bodyContent, { paddingHorizontal: 10 }]} keyboardShouldPersistTaps="handled">
                     <Text style={styles.scopeTitle}>Select assembly and ward</Text>
                     <Text style={styles.scopeSub}>This stays set for every survey until you log out.</Text>
                     <View style={{ marginTop: 16 }}>
@@ -1266,12 +1287,15 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     ) : null}
                 </View>
             ) : (
-        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-                <>
+        <View style={styles.body}>
+                <View style={styles.refreshBar}>
                     <TouchableOpacity style={styles.refreshButton} onPress={handleRefreshSurvey}>
                         <Ionicons name="refresh" size={16} color="#0f172a" />
                         <Text style={styles.refreshButtonText}>Refresh / Start new survey</Text>
                     </TouchableOpacity>
+                </View>
+        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+                <>
                     <View style={styles.section}>
                         <View style={styles.sectionTitleRow}>
                             <View style={styles.sectionDot} />
@@ -1569,6 +1593,7 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
                     <Text style={styles.footerNote}>Proprietary Intelligence Platform • GBA</Text>
                 </>
         </ScrollView>
+        </View>
             )}
         </SurveyCardShell>
     );
@@ -1576,19 +1601,19 @@ function SurveyFormScreen({ profile }: { profile: SurveyorProfile | null }) {
 
 const styles = StyleSheet.create({
     container: { flex: 1, width: '100%', backgroundColor: surveyTheme.pageBg },
-    page: { flex: 1, width: '100%', backgroundColor: surveyTheme.pageBg, paddingHorizontal: 4, paddingBottom: 4 },
+    page: { flex: 1, width: '100%', backgroundColor: surveyTheme.cardBg, paddingHorizontal: 0, paddingBottom: 0 },
     cardShadow: {
         flex: 1,
-        borderRadius: 24,
+        width: '100%',
+        borderRadius: 0,
         backgroundColor: surveyTheme.cardBg,
-        ...cardShadow,
     },
     card: {
         flex: 1,
-        borderRadius: 24,
+        width: '100%',
+        borderRadius: 0,
         overflow: 'hidden',
-        borderWidth: 1,
-        borderColor: surveyTheme.border,
+        borderWidth: 0,
         backgroundColor: surveyTheme.cardBg,
     },
     header: {
@@ -1635,7 +1660,7 @@ const styles = StyleSheet.create({
     },
     headerAvatarText: { color: '#fff', fontWeight: '800', fontSize: 14 },
     body: { flex: 1, backgroundColor: '#fafbfc' },
-    bodyContent: { paddingHorizontal: 8, paddingTop: 12, paddingBottom: 28, flexGrow: 1 },
+    bodyContent: { width: '100%', paddingHorizontal: 0, paddingTop: 8, paddingBottom: 28, flexGrow: 1 },
     scopeTitle: { fontSize: 18, fontWeight: '800', color: surveyTheme.text, marginTop: 8 },
     scopeSub: { fontSize: 13, color: surveyTheme.muted, marginTop: 4, lineHeight: 18 },
     continueButton: {
@@ -1703,14 +1728,15 @@ const styles = StyleSheet.create({
     summaryHeaderCell: { fontSize: 11, fontWeight: '800', color: '#4338ca' },
     summaryCell: { fontSize: 12, color: '#334155' },
     section: {
-        marginBottom: 16,
+        width: '100%',
+        marginBottom: 10,
         paddingHorizontal: 10,
         paddingVertical: 12,
-        borderRadius: 14,
-        borderWidth: 1,
+        borderRadius: 0,
+        borderWidth: 0,
+        borderBottomWidth: 1,
         borderColor: surveyTheme.sectionBorder,
         backgroundColor: surveyTheme.sectionBg,
-        ...sectionShadow,
     },
     sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 },
     sectionDot: {
@@ -1779,7 +1805,7 @@ const styles = StyleSheet.create({
     },
     disabledButton: { opacity: 0.5 },
     submitText: { color: 'white', fontWeight: '800', fontSize: 14, letterSpacing: 0.6, textTransform: 'uppercase' },
-    startPage: { flex: 1, backgroundColor: '#fafbfc', paddingHorizontal: 8, paddingTop: 10, paddingBottom: 8 },
+    startPage: { flex: 1, width: '100%', backgroundColor: '#fafbfc', paddingHorizontal: 0, paddingTop: 10, paddingBottom: 8 },
     startFixed: { alignItems: 'center', paddingBottom: 8, flexShrink: 0 },
     startContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 28 },
     preStartFields: { width: '100%', marginBottom: 10 },
@@ -1856,13 +1882,21 @@ const styles = StyleSheet.create({
         maxWidth: 320,
         paddingHorizontal: 8,
     },
+    refreshBar: {
+        width: '100%',
+        paddingHorizontal: 10,
+        paddingTop: 10,
+        paddingBottom: 8,
+        backgroundColor: '#fafbfc',
+        borderBottomWidth: 1,
+        borderBottomColor: '#e2e8f0',
+    },
     refreshButton: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         gap: 8,
         alignSelf: 'stretch',
-        marginBottom: 14,
         paddingVertical: 12,
         paddingHorizontal: 14,
         borderRadius: 12,

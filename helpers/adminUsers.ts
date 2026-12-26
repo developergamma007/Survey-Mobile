@@ -24,6 +24,10 @@ export function canMutateFieldRecords(profile: SurveyorProfile | null | undefine
   return !isFieldSupervisor(profile);
 }
 
+export function canBulkMutateFieldRecords(profile: SurveyorProfile | null | undefined): boolean {
+  return Boolean(profile?.is_platform_admin);
+}
+
 export function canDownloadVolunteerCsv(profile: SurveyorProfile | null | undefined): boolean {
   if (!profile || !isResponsesAdmin(profile)) return false;
   return !isFieldSupervisor(profile);

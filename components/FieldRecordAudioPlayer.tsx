@@ -45,7 +45,7 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio, fallbackDur
 
   const hintDurationMs =
     fallbackDurationSec != null && fallbackDurationSec > 0 ? fallbackDurationSec * 1000 : 0;
-  const timelineDurationMs = durationMs > 0 ? durationMs : hintDurationMs;
+  const timelineDurationMs = Math.max(durationMs, hintDurationMs, positionMs);
 
   const pauseSelf = useCallback(async () => {
     const sound = soundRef.current;
@@ -111,8 +111,10 @@ export default function FieldRecordAudioPlayer({ surveyId, hasAudio, fallbackDur
 
     sound.setOnPlaybackStatusUpdate((status) => {
       if (!status.isLoaded) return;
-      setPositionMs(status.positionMillis ?? 0);
-      setDurationMs(status.durationMillis ?? 0);
+      const nextPosition = status.positionMillis ?? 0;
+      const nextDuration = status.durationMillis ?? 0;
+      setPositionMs(nextPosition);
+      setDurationMs((prev) => Math.max(prev, nextDuration, nextPosition));
       if (status.didJustFinish) {
         setPlaying(false);
         setPositionMs(0);
